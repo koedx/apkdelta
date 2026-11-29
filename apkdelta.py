@@ -1,0 +1,1130 @@
+#!/usr/bin/env python3
+"""apkdelta - install or update an APK from a GitHub release over a constrained connection.
+
+An update is rebuilt from the installed APK (the "seed", read through adb exec-out) plus single-range
+fetches of what changed, then verified against the release asset's SHA-256 digest. Design: docs/design.md.
+
+Logs go to stderr. The only stdout output is the path of a verified APK.
+Exit codes: 0 ok (including a declined prompt), 1 install failed, 2 preflight/usage, 3 network,
+4 verification failed, 130 interrupted.
+"""
+import argparse, datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
+import subprocess, sys, time, zlib
+import urllib.error, urllib.parse, urllib.request
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover
+    sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
+
+APP_VERSION = "0.1.0"
+REVISION_DATE = "2026-11-29"
+
+MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
+CHUNK = 1 << 20
+MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
+GIB = 1 << 30
+AGENT = f"apkdelta/{APP_VERSION}"
+LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")
+NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
+
+
+def log(msg=""):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def colored(msg, code):
+    return f"\033[{code}m{msg}\033[0m" if sys.stderr.isatty() else msg
+
+
+def warn(msg):
+    log(colored(f"  ! {msg}", "33"))
+
+
+def banner(title):
+    log(colored(f"\n===== {title} =====", "1"))
+
+
+def confirm(question):
+    """Question on its own line (red), short [y/N] below. EOF or anything but y/yes means no."""
+    log()
+    log(colored(question, "31"))
+    print("[y/N] ", end="", file=sys.stderr, flush=True)
+    answer = sys.stdin.readline()
+    if not sys.stdin.isatty():
+        log(answer.strip())
+    return answer.strip().lower() in ("y", "yes")
+
+
+def mb(n):
+    return f"{n / 1e6:.1f} MB"
+
+
+def clean(text):
+    """Make untrusted text safe to print on a terminal."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=3):
+        super().__init__(msg)
+        self.code = code
+
+
+class SeedFail(Fail):
+    """Problem with adb or the installed APK; recoverable by a full download."""
+
+
+class Progress:
+    """Visible progress: bar, percent, bytes, speed, ETA. \\r-redraw on a terminal, a line per 10% otherwise."""
+    def __init__(self, total, label, start=0):
+        self.total, self.label, self.done, self.base = total, label, start, start
+        self.t0 = self.last = time.monotonic()
+        self.tty, self.step, self.open = sys.stderr.isatty(), -1, False
+
+    def add(self, n):
+        self.done += n
+        now = time.monotonic()
+        if now - self.last >= 0.5 or self.done >= self.total:
+            self.last = now
+            self._show(now)
+
+    def _show(self, now):
+        pct = 100.0 * self.done / self.total if self.total else 100.0
+        rate = (self.done - self.base) / max(now - self.t0, 1e-6)
+        eta = (self.total - self.done) / rate if rate > 0 else 0
+        line = (f"  {self.label} [{'#' * int(pct // 5):<20}] {pct:5.1f}%  "
+                f"{self.done / 1e6:.1f}/{mb(self.total)}  {rate / 1e6:.2f} MB/s  ETA {int(eta // 60)}m{int(eta % 60):02d}s")
+        if self.tty:
+            sys.stderr.write("\r" + line + "\x1b[K")
+            sys.stderr.flush()
+            self.open = True
+        elif int(pct // 10) != self.step:
+            self.step = int(pct // 10)
+            log(line)
+
+    def finish(self):
+        """End an in-place line so that the next log message starts on its own line."""
+        if self.open:
+            log()
+            self.open = False
+
+
+# ---------------------------------------------------------------- per-app config
+
+def load_config(apps_dir, app):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", app):
+        raise Fail(f"invalid app name {clean(app)!r}", 2)
+    path = os.path.join(apps_dir, f"{app}.toml")
+    if not os.path.isfile(path):
+        known = ", ".join(list_apps(apps_dir)) or "none"
+        raise Fail(f"no config {path} (configured apps: {known})", 2)
+    try:
+        with open(path, "rb") as f:
+            cfg = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        raise Fail(f"{path}: {e}", 2)
+    unknown = set(cfg) - {"repo", "asset", "package", "latest"}
+    if unknown:
+        raise Fail(f"{path}: unknown key(s) {sorted(unknown)}", 2)
+    cfg.setdefault("latest", "newest")
+    rules = {
+        "repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
+        "asset": r"[^/\\]+",
+        "package": r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+        "latest": r"newest|run-number",
+    }
+    for key, rx in rules.items():
+        if not isinstance(cfg.get(key), str) or not re.fullmatch(rx, cfg[key]):
+            raise Fail(f"{path}: key '{key}' is missing or invalid (must match {rx})", 2)
+    return cfg
+
+
+def list_apps(apps_dir):
+    try:
+        return sorted(f[:-5] for f in os.listdir(apps_dir) if f.endswith(".toml"))
+    except OSError:
+        return []
+
+
+# ---------------------------------------------------------------- HTTP
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def http_json(url):
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        hint = {404: " (no such repo or release; private repos are not supported)",
+                403: " (possibly the unauthenticated API rate limit; try again later)",
+                429: " (API rate limit; try again later)"}.get(e.code, "")
+        raise Fail(f"GitHub API returned {e.code} for {url}{hint}")
+    except (*NET_ERRORS, ValueError) as e:
+        raise Fail(f"GitHub API unreachable: {e}")
+
+
+def resolve(url):
+    """Follow redirects manually and return the final (signed) URL."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    cur = url
+    for _ in range(5):
+        req = urllib.request.Request(cur, headers={"User-Agent": AGENT, "Range": "bytes=0-0"})
+        try:
+            with opener.open(req, timeout=30):
+                return cur
+        except urllib.error.HTTPError as e:
+            if e.code in (301, 302, 303, 307, 308):
+                cur = urllib.parse.urljoin(cur, e.headers["Location"])
+                continue
+            raise
+    raise Fail("too many redirects")
+
+
+class Remote:
+    """Single-range reader with URL re-resolution and retry."""
+
+    def __init__(self, page_url):
+        self.page_url = page_url
+        self.url = None
+        self.requests = 0
+        self.bytes = 0
+
+    def stream(self, start, end, sink, tries=5):
+        """Fetch bytes [start, end) with ONE Range header, calling sink(bytes). Resumes on error."""
+        pos = start
+        attempt = 0
+        while pos < end:
+            try:
+                if self.url is None or attempt > 0:
+                    log("  resolving release URL ...")
+                    self.url = resolve(self.page_url)
+                req = urllib.request.Request(self.url, headers={
+                    "Range": f"bytes={pos}-{end - 1}", "User-Agent": AGENT})
+                self.requests += 1
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    if r.status != 206:
+                        raise Fail(f"expected 206, got {r.status} (server ignored Range)")
+                    cr = r.headers.get("Content-Range", "")
+                    if not cr.startswith(f"bytes {pos}-"):
+                        raise Fail(f"unexpected Content-Range '{cr}' for start {pos}")
+                    while pos < end:
+                        try:
+                            b = r.read(min(CHUNK, end - pos))
+                        except NET_ERRORS as e:
+                            raise urllib.error.URLError(e)
+                        if not b:
+                            break
+                        try:
+                            sink(b)
+                        except OSError as e:    # a local write error is not a network error
+                            raise Fail(f"local write failed: {e}", 2)
+                        pos += len(b)
+                        self.bytes += len(b)
+                if pos < end:
+                    raise urllib.error.URLError("short read")
+            except NET_ERRORS as e:
+                attempt += 1
+                if attempt >= tries:
+                    raise Fail(f"network failure at byte {pos}: {e}")
+                log()
+                warn(f"{e}; retry {attempt}/{tries - 1} from byte {pos} in {2 * attempt}s")
+                time.sleep(2 * attempt)
+
+    def read(self, start, n):
+        buf = bytearray()
+        self.stream(start, start + n, buf.extend)
+        return bytes(buf)
+
+
+class LocalFile:
+    def __init__(self, path):
+        self.path = path
+        self.size = os.path.getsize(path)
+
+    def read(self, start, n):
+        with open(self.path, "rb") as f:
+            f.seek(start)
+            return f.read(n)
+
+
+# ---------------------------------------------------------------- adb
+
+class Adb:
+    """Thin adb client wrapper. Bulk data goes through `exec-out`; text answers through `shell`.
+    adb never gets our stdin, so it cannot swallow the answer to a prompt."""
+
+    def __init__(self, serial=None):
+        self.exe = shutil.which("adb")
+        if not self.exe:
+            raise SeedFail("adb not found in PATH (pkg install android-tools)")
+        self.serial = serial or os.environ.get("ANDROID_SERIAL") or self._pick()
+        log(f"  adb device: {self.serial}")
+
+    def _run(self, args):
+        return subprocess.run([self.exe, *args], stdin=subprocess.DEVNULL, capture_output=True)
+
+    def _devices(self):
+        out = self._run(["devices"]).stdout.decode(errors="replace")
+        return [p[0] for p in (line.split() for line in out.splitlines()) if len(p) >= 2 and p[1] == "device"]
+
+    def _pick(self):
+        devs = self._devices()
+        if not devs:
+            log("  no online adb device; trying: adb connect localhost:5555")
+            self._run(["connect", "localhost:5555"])
+            devs = self._devices()
+        log(f"  adb devices online: {devs}")
+        if not devs:
+            raise SeedFail("no online adb device (try: adb connect localhost:5555)")
+        for name in LOOPBACK:
+            if name in devs:
+                return name
+        if len(devs) == 1:
+            return devs[0]
+        raise SeedFail(f"several adb devices online {devs}; pass --serial or set ANDROID_SERIAL")
+
+    def base(self):
+        return [self.exe, "-s", self.serial]
+
+    def text(self, cmd):
+        p = self._run(["-s", self.serial, "shell", cmd])
+        out = p.stdout.decode(errors="replace").strip()
+        err = p.stderr.decode(errors="replace").strip()
+        log(f"  adb shell `{cmd}` exit={p.returncode}")
+        if p.returncode != 0:
+            raise SeedFail(f"adb shell failed (exit {p.returncode}) running `{cmd}`: {err or out or 'no output'}")
+        return out
+
+    def installed_apk(self, pkg):
+        """Path of the installed base.apk, or None if the package is not installed."""
+        if f"package:{pkg}" not in [l.strip() for l in self.text(f"pm list packages {pkg}").splitlines()]:
+            return None
+        out = self.text(f"pm path {pkg}")
+        paths = [l.strip()[8:] for l in out.splitlines() if l.strip().startswith("package:")]
+        if not paths:
+            raise SeedFail(f"{pkg} is listed but `pm path` returned no path")
+        return next((p for p in paths if p.endswith("/base.apk")), paths[0])
+
+
+class Seed:
+    def __init__(self, path, adb):
+        self.path, self.adb = path, adb
+        txt = adb.text(f"stat -c %s {shlex.quote(path)}")
+        try:
+            self.size = int(txt.split()[0])
+        except (ValueError, IndexError):
+            raise SeedFail(f"could not read size of {path} via adb stat; got {txt!r}")
+
+    def _cmd(self, start, n):
+        return f"tail -c +{start + 1} {shlex.quote(self.path)} | head -c {n}"
+
+    def read(self, start, n):
+        p = self.adb._run(["-s", self.adb.serial, "exec-out", self._cmd(start, n)])
+        if p.returncode != 0 or len(p.stdout) != n:
+            raise SeedFail(f"seed read wrong: wanted {n}, got {len(p.stdout)} at {start}, rc {p.returncode}")
+        return p.stdout
+
+    def stream(self, start, end, sink):
+        p = subprocess.Popen(self.adb.base() + ["exec-out", self._cmd(start, end - start)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        got = 0
+        try:
+            while got <= end - start:
+                b = p.stdout.read(CHUNK)
+                if not b:
+                    break
+                got += len(b)
+                if got <= end - start:
+                    sink(b)
+            if got > end - start:
+                raise SeedFail(f"seed stream returned more than the {end - start} bytes asked for")
+            p.wait()
+            if got != end - start or p.returncode != 0:
+                err = p.stderr.read(300).decode(errors="replace").strip()
+                raise SeedFail(f"seed stream wrong: wanted {end - start}, got {got}, rc {p.returncode}; stderr={err!r}")
+        finally:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            p.stdout.close()
+            p.stderr.close()
+
+
+# ---------------------------------------------------------------- zip parsing and planning
+
+def parse_zip(src, size):
+    """Return (entries, cd_off, region_end). entries: name -> dict. Raises Fail on zip64 or damage."""
+    try:
+        n = min(size, 65535 + 22)
+        tail = src.read(size - n, n)
+        i = tail.rfind(b"PK\x05\x06")
+        if i < 0:
+            raise Fail("no zip end-of-central-directory record", 4)
+        (_, _, _, nent, _, cd_size, cd_off, _) = struct.unpack("<IHHHHIIH", tail[i:i + 22])
+        if cd_off == 0xFFFFFFFF or nent == 0xFFFF:
+            raise Fail("zip64 not supported", 4)
+        if cd_off + cd_size > size:
+            raise Fail("central directory outside the file", 4)
+        cd = src.read(cd_off, cd_size)
+        ents, p = {}, 0
+        for _ in range(nent):
+            (sig, _, _, flags, method, _, _, crc, csize, usize, nl, el, cl, _, _, _, loff) = \
+                struct.unpack("<IHHHHHHIIIHHHHHII", cd[p:p + 46])
+            if sig != 0x02014B50:
+                raise Fail("bad central directory entry", 4)
+            name = cd[p + 46:p + 46 + nl]
+            ents[name] = dict(flags=flags, method=method, crc=crc, csize=csize, usize=usize, off=loff)
+            p += 46 + nl + el + cl
+        # APK Signing Block sits between the last entry and the central directory.
+        region_end = cd_off
+        if cd_off >= 24:
+            tl = src.read(cd_off - 24, 24)
+            if tl[8:] == b"APK Sig Block 42":
+                region_end = cd_off - struct.unpack("<Q", tl[:8])[0] - 8
+                if not 0 <= region_end <= cd_off - 32:
+                    raise Fail("bad APK signing block size", 4)
+    except struct.error as e:
+        raise Fail(f"damaged zip structure: {e}", 4)
+    # entry regions: [off, next off) ; last one ends at region_end
+    offs = sorted(e["off"] for e in ents.values())
+    nxt = {o: (offs[k + 1] if k + 1 < len(offs) else region_end) for k, o in enumerate(offs)}
+    for e in ents.values():
+        e["end"] = nxt[e["off"]]
+    return ents, cd_off, region_end
+
+
+def plan(new, seed, new_size):
+    """Return ordered segments [(kind, start, end, seed_off)] covering [0, new_size)."""
+    reuse = []
+    for name, e in sorted(new.items(), key=lambda kv: kv[1]["off"]):
+        s = seed.get(name)
+        if (s and s["crc"] == e["crc"] and s["csize"] == e["csize"] and s["usize"] == e["usize"]
+                and s["method"] == e["method"] and s["flags"] == e["flags"]
+                and s["end"] - s["off"] == e["end"] - e["off"]):
+            reuse.append((e["off"], e["end"], s["off"]))
+    # coalesce contiguous in both files
+    runs = []
+    for a, b, c in reuse:
+        if runs and runs[-1][1] == a and runs[-1][2] + (runs[-1][1] - runs[-1][0]) == c:
+            runs[-1][1] = b
+        else:
+            runs.append([a, b, c])
+    runs = [r for r in runs if r[1] - r[0] >= MIN_COPY]
+    segs, pos = [], 0
+    for a, b, c in runs:
+        if a > pos:
+            segs.append(("fetch", pos, a, None))
+        segs.append(("copy", a, b, c))
+        pos = b
+    if pos < new_size:
+        segs.append(("fetch", pos, new_size, None))
+    return segs
+
+
+def trim(segs, have):
+    """Drop the part of a plan that a partial file of `have` bytes already covers."""
+    out = []
+    for k, s, e, c in segs:
+        if e <= have:
+            continue
+        if s < have:
+            c = c + (have - s) if k == "copy" else None
+            s = have
+        out.append((k, s, e, c))
+    return out
+
+
+# ---------------------------------------------------------------- signing certificate (display only)
+
+def _lp(buf, off=0):
+    """Length-prefixed (uint32) field -> (value, next offset)."""
+    n = struct.unpack_from("<I", buf, off)[0]
+    if off + 4 + n > len(buf):
+        raise ValueError("length-prefixed field overruns its container")
+    return buf[off + 4:off + 4 + n], off + 4 + n
+
+
+def _block_certs(block):
+    """APK Signing Block pairs -> [(scheme, certificate DER)]."""
+    schemes = {0x7109871A: "v2", 0xF05368C0: "v3", 0x1B93AD61: "v3.1"}
+    found, off = [], 0
+    while off + 12 <= len(block):
+        n, ident = struct.unpack_from("<QI", block, off)
+        if n < 4 or off + 8 + n > len(block):
+            raise ValueError("bad signing block pair")
+        if ident in schemes:
+            signers, _ = _lp(block[off + 12:off + 8 + n])
+            p = 0
+            while p < len(signers):
+                signer, p = _lp(signers, p)
+                signed, _ = _lp(signer)
+                _, q = _lp(signed)                # digests
+                certs, _ = _lp(signed, q)
+                cert, _ = _lp(certs)              # the first certificate is the signer's
+                found.append((schemes[ident], cert))
+        off += 8 + n
+    return found
+
+
+def _der(buf, off):
+    """DER element at off -> (tag, content start, end)."""
+    tag, n, p = buf[off], buf[off + 1], off + 2
+    if n & 0x80:
+        k = n & 0x7F
+        n, p = int.from_bytes(buf[p:p + k], "big"), p + k
+    if p + n > len(buf):
+        raise ValueError("DER element overruns buffer")
+    return tag, p, p + n
+
+
+def _der_children(buf, start, end):
+    while start < end:
+        tag, s, e = _der(buf, start)
+        yield tag, start, s, e
+        start = e
+
+
+def cert_subject(der):
+    names = {b"\x55\x04\x03": "CN", b"\x55\x04\x0a": "O", b"\x55\x04\x0b": "OU",
+             b"\x55\x04\x07": "L", b"\x55\x04\x08": "ST", b"\x55\x04\x06": "C"}
+    try:
+        _, s, e = _der(der, 0)
+        _, s, e = _der(der, s)                              # tbsCertificate
+        fields = list(_der_children(der, s, e))
+        if fields[0][0] == 0xA0:                            # explicit version
+            fields = fields[1:]
+        _, _, s, e = fields[4]                              # serial, sigAlg, issuer, validity, subject
+        out = []
+        for _, _, rs, re_ in _der_children(der, s, e):
+            for _, _, as_, ae in _der_children(der, rs, re_):
+                oid, val = list(_der_children(der, as_, ae))[:2]
+                label = names.get(der[oid[2]:oid[3]])
+                if label:
+                    codec = "utf-16-be" if val[0] == 0x1E else "utf-8"
+                    out.append(f"{label}={der[val[2]:val[3]].decode(codec, errors='replace')}")
+        return clean(", ".join(out)) or "(no readable subject)"
+    except (ValueError, IndexError):
+        return "(unreadable subject)"
+
+
+def _v1_certs(src, ents):
+    found = []
+    for name, e in ents.items():
+        if not re.fullmatch(rb"META-INF/[^/]+\.(RSA|DSA|EC)", name):
+            continue
+        if e["usize"] > CHUNK or e["csize"] > CHUNK:
+            raise ValueError("v1 signature file implausibly large")
+        head = src.read(e["off"], 30)
+        nl, el = struct.unpack_from("<HH", head, 26)
+        data = src.read(e["off"] + 30 + nl + el, e["csize"])
+        if e["method"] == 8:
+            data = zlib.decompressobj(-15).decompress(data, CHUNK)
+        _, s, _ = _der(data, 0)                              # ContentInfo
+        _, _, oid_end = _der(data, s)
+        _, s, _ = _der(data, oid_end)                        # [0]
+        _, s, end = _der(data, s)                            # SignedData
+        for tag, _, cs, ce in _der_children(data, s, end):
+            if tag == 0xA0:                                  # certificates
+                first = next(_der_children(data, cs, ce))
+                found.append(("v1", data[first[1]:first[3]]))
+                break
+    return found
+
+
+def signer_certs(src, ents, cd_off, region_end):
+    """Return {sha256 fingerprint: (subject, [schemes])} as DECLARED by the APK. Not verified here;
+    Android verifies the signature at install."""
+    try:
+        found = []
+        if region_end < cd_off:
+            found = _block_certs(src.read(region_end + 8, cd_off - region_end - 32))
+        if not found:
+            found = _v1_certs(src, ents)
+    except (struct.error, ValueError, IndexError, StopIteration, zlib.error) as e:
+        warn(f"could not parse the signing certificate: {e}")
+        return {}
+    out = {}
+    for scheme, der in found:
+        fp = hashlib.sha256(der).hexdigest()
+        out.setdefault(fp, (cert_subject(der), []))[1].append(scheme)
+    return out
+
+
+def show_certs(certs):
+    banner("Signing certificate (declared by the APK; Android verifies the signature at install)")
+    if not certs:
+        warn("none could be read")
+    for fp, (subject, schemes) in certs.items():
+        log(f"  subject : {subject}")
+        log(f"  SHA-256 : {':'.join(fp[i:i + 2] for i in range(0, 64, 2)).upper()}")
+        log(f"  schemes : {', '.join(schemes)}")
+
+
+# ---------------------------------------------------------------- releases
+
+DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
+
+
+def match_asset(rel, pattern):
+    hits = [a for a in rel.get("assets", []) if fnmatch.fnmatchcase(a["name"], pattern)]
+    if len(hits) > 1:
+        raise Fail(f"asset pattern {pattern!r} matches several assets in {clean(rel.get('tag_name'))}: "
+                   f"{clean(', '.join(a['name'] for a in hits))}; tighten it", 2)
+    if hits and (re.search(r"[/\\]", hits[0]["name"]) or hits[0]["name"].startswith(".")):
+        raise Fail(f"unsafe asset name {clean(hits[0]['name'])!r}", 4)
+    return hits[0] if hits else None
+
+
+def describe(tag, asset):
+    m = DIGEST.fullmatch(asset.get("digest") or "")
+    if not m:
+        raise Fail(f"{clean(asset['name'])} in {clean(tag)} has no SHA-256 digest; refusing it", 4)
+    return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=asset["browser_download_url"])
+
+
+def release_by_tag(api, cfg, tag):
+    rel = http_json(f"{api}/repos/{cfg['repo']}/releases/tags/{urllib.parse.quote(tag, safe='')}")
+    asset = match_asset(rel, cfg["asset"])
+    if not asset:
+        raise Fail(f"release {clean(tag)} has no asset matching {cfg['asset']!r}", 3)
+    return describe(tag, asset)
+
+
+def latest_release(api, cfg):
+    rule = cfg["latest"]
+    cands = []
+    for r in http_json(f"{api}/repos/{cfg['repo']}/releases?per_page=30"):
+        if r.get("draft") or (rule == "newest" and r.get("prerelease")):
+            continue
+        asset = match_asset(r, cfg["asset"])
+        if not asset:
+            continue
+        run = re.search(r"-run(\d+)$", r["tag_name"]) if rule == "run-number" else None
+        key = (int(run.group(1)) if run else -1, r.get("published_at") or "", r["tag_name"])
+        cands.append((key, r["tag_name"], asset))
+    cands.sort(key=lambda c: c[0], reverse=True)
+    for _, tag, asset in cands:
+        if DIGEST.fullmatch(asset.get("digest") or ""):
+            log(f"  latest by rule '{rule}': {clean(tag)} ({len(cands)} release(s) have a matching asset)")
+            return describe(tag, asset)
+        warn(f"skipping {clean(tag)}: its asset has no SHA-256 digest")
+    raise Fail(f"no release with a SHA-256-verifiable asset matching {cfg['asset']!r}", 3)
+
+
+# ---------------------------------------------------------------- cache and state
+
+def tag_dir(appdir, tag):
+    name = urllib.parse.quote(tag, safe="@+=,-._")
+    if name in ("", ".", ".."):
+        raise Fail(f"invalid tag {clean(tag)!r}", 2)
+    return os.path.join(appdir, name)
+
+
+def verify(path, size, sha):
+    if os.path.getsize(path) != size:
+        return False
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(CHUNK), b""):
+            h.update(b)
+    return h.hexdigest() == sha
+
+
+def cached_apk(appdir, tag, pattern):
+    """Return release info for a verified cached APK of this tag, else None. Needs no network."""
+    d = tag_dir(appdir, tag)
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return None
+    for name in names:
+        path = os.path.join(d, name)
+        if not fnmatch.fnmatchcase(name, pattern) or name.endswith((".sha256", ".part", ".part.json")):
+            continue
+        try:
+            with open(path + ".sha256") as f:
+                sha, size = f.read().split()[:2]
+            if verify(path, int(size), sha):
+                return dict(tag=tag, name=name, size=int(size), sha=sha, path=path)
+            warn(f"cached {path} failed verification; ignoring it")
+        except (OSError, ValueError) as e:
+            warn(f"cached {path} has no usable .sha256 sidecar ({e}); ignoring it")
+    return None
+
+
+def cached_tags(appdir):
+    try:
+        dirs = os.listdir(appdir)
+    except FileNotFoundError:
+        return []
+    out = []
+    for d in sorted(dirs):
+        full = os.path.join(appdir, d)
+        if os.path.isdir(full) and any(f.endswith(".sha256") and os.path.exists(os.path.join(full, f[:-7]))
+                                       for f in os.listdir(full)):
+            out.append(urllib.parse.unquote(d))
+    return out
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, value):
+    with open(path + ".tmp", "w") as f:
+        json.dump(value, f, indent=1)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+
+
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Partial:
+    """The .part file: always a prefix of the target APK, whichever source its bytes came from.
+    .part.json records which target it belongs to and whether any byte came from the seed."""
+
+    def __init__(self, final, rel):
+        self.path, self.meta = final + ".part", final + ".part.json"
+        self.rel = rel
+        self.have, self.seeded, self.note = 0, False, None
+        if not os.path.exists(self.path):
+            return
+        m = read_json(self.meta)
+        size = os.path.getsize(self.path)
+        if m.get("sha256") != rel["sha"] or m.get("size") != rel["size"]:
+            self.note = "partial file belongs to another or unknown asset; it will be overwritten"
+        elif size > rel["size"]:
+            self.note = "partial file is larger than the asset; it will be overwritten"
+        else:
+            self.have, self.seeded = size, bool(m.get("seed"))
+
+    def mark(self, seeded):
+        self.seeded = seeded
+        write_json(self.meta, {"sha256": self.rel["sha"], "size": self.rel["size"], "seed": seeded})
+
+    def restart(self, offset=0):
+        """Keep the first `offset` bytes and drop the rest."""
+        if offset:
+            os.truncate(self.path, offset)
+        else:
+            open(self.path, "wb").close()
+            self.mark(False)
+        self.have = offset
+
+    def discard(self):
+        for p in (self.path, self.meta):
+            if os.path.exists(p):
+                log(f"  removing {p}")
+                os.remove(p)
+        self.have, self.seeded = 0, False
+
+
+class DeltaState:
+    def __init__(self, appdir):
+        self.path = os.path.join(appdir, "state.json")
+
+    def failure(self):
+        f = read_json(self.path).get("delta_failed")
+        return f if isinstance(f, dict) else None
+
+    def record(self, tag, reason):
+        write_json(self.path, {"delta_failed": {"utc": utcnow(), "tag": tag, "reason": reason}})
+        warn(f"delta failure recorded in {self.path}; later runs download in full (retry with --delta)")
+
+    def clear(self):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+            log(f"  delta worked; removed {self.path}")
+
+
+# ---------------------------------------------------------------- transfer
+
+def assemble(part, segs, seed, remote, size):
+    """Write the planned segments onto the partial file. On SeedFail, roll back to the failing segment."""
+    with open(part.path, "ab") as out:
+        prog = Progress(size, "assembling", part.have)
+
+        def sink(b):
+            out.write(b)
+            prog.add(len(b))
+
+        for k, s, e, c in segs:
+            if k == "fetch" or e - s >= (4 << 20):
+                prog.finish()
+                log(f"  {k:5s} {s}-{e} ({mb(e - s)})" + (f" <- seed@{c}" if k == "copy" else ""))
+            if k == "copy":
+                if not part.seeded:
+                    part.mark(True)
+                try:
+                    seed.stream(c, c + (e - s), sink)
+                except SeedFail:
+                    prog.finish()
+                    out.flush()
+                    out.truncate(s)      # bytes of a failed read are not trusted
+                    raise
+            else:
+                remote.stream(s, e, sink)
+        prog.finish()
+
+
+def download(part, remote, size):
+    log(f"  downloading from byte {part.have}")
+    prog = Progress(size, "downloading", part.have)
+    with open(part.path, "ab") as out:
+        def sink(b):
+            out.write(b)
+            prog.add(len(b))
+        try:
+            remote.stream(part.have, size, sink)
+        finally:
+            prog.finish()
+
+
+def transfer(rel, final, part, segs, seed, remote, state):
+    """Produce a verified APK at `final`. segs is a delta plan, or None for a full download."""
+    size = rel["size"]
+    os.makedirs(os.path.dirname(final), exist_ok=True)
+    resumed = part.have > 0
+    if not resumed:
+        part.restart()
+    used_delta = bool(segs)
+    recorded = False
+
+    banner("Assemble delta" if segs else "Full resumable download")
+    if resumed:
+        log(f"  resuming {part.path} at {mb(part.have)}")
+    if segs:
+        try:
+            assemble(part, trim(segs, part.have), seed, remote, size)
+        except SeedFail as e:
+            warn(f"reading the installed APK failed ({e}); falling back to a full download")
+            state.record(rel["tag"], f"seed read failed: {e}")
+            recorded, used_delta = True, False
+            part.have = os.path.getsize(part.path)
+            download(part, remote, size)
+    else:
+        download(part, remote, size)
+
+    banner("Verify")
+    complete = verify(part.path, size, rel["sha"])
+    if not complete:
+        warn("size or SHA-256 mismatch against the release digest")
+        if part.seeded and not recorded:     # only a file holding seed bytes counts against delta
+            state.record(rel["tag"], "file containing seed bytes failed SHA-256 verification")
+        retry = used_delta or resumed or part.seeded
+        part.discard()
+        if retry:
+            banner("Full download from byte 0 (fallback)")
+            used_delta = False
+            part.restart()
+            download(part, remote, size)
+            banner("Verify")
+            complete = verify(part.path, size, rel["sha"])
+            if not complete:
+                part.discard()
+    if not complete:
+        raise Fail("verification failed; the bad download was removed, so a rerun starts from zero", 4)
+
+    with open(final + ".sha256", "w") as f:
+        f.write(f"{rel['sha']} {size}\n")
+    worked = used_delta and part.seeded
+    os.replace(part.path, final)
+    if os.path.exists(part.meta):
+        os.remove(part.meta)
+    if worked:
+        state.clear()
+    log(f"  OK: {final}")
+    log(f"  network used: {mb(remote.bytes)} in {remote.requests} request(s) ({'delta' if used_delta else 'full'})")
+
+
+# ---------------------------------------------------------------- install and prune
+
+def install(a, pkg, apk):
+    banner("Install")
+    try:
+        adb = Adb(a.serial)
+    except SeedFail as e:
+        raise Fail(f"{e}; APK kept at {apk}", 1)
+    cmd = adb.base() + ["install", "-r", apk]
+    log(f"  running: {shlex.join(cmd)}")
+    rc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=2).returncode   # our stdout is only the APK path
+    if rc != 0:
+        raise Fail(f"adb install failed (exit {rc}); APK kept at {apk}", 1)
+    banner("Installed package")
+    try:
+        log(adb.text(f"pm path {pkg}"))
+        log(adb.text(f"dumpsys package {pkg} | grep -E 'versionName|primaryCpuAbi|lastUpdateTime'"))
+    except SeedFail as e:
+        warn(f"installed, but reading package details failed: {e}")
+
+
+CACHE_SUFFIXES = (".apk", ".apk.sha256", ".part", ".part.json", ".sha256")
+
+
+def prune(appdir, current):
+    """Offer to delete cached APKs (and leftover partials) older than the one just installed."""
+    keep = os.path.dirname(current)
+    cutoff = os.path.getmtime(current)
+    old = []
+    for d in sorted(os.listdir(appdir)):
+        full = os.path.join(appdir, d)
+        if full == keep or not os.path.isdir(full) or os.path.islink(full):
+            continue
+        files = [os.path.join(full, f) for f in sorted(os.listdir(full))]
+        files = [f for f in files if os.path.isfile(f) and f.endswith(CACHE_SUFFIXES)]
+        if files and max(map(os.path.getmtime, files)) < cutoff:
+            old.append((full, files))
+    if not old:
+        log("\n  no older cached APKs to prune")
+        return
+    banner("Older cached files")
+    total = 0
+    for _, files in old:
+        for f in files:
+            total += os.path.getsize(f)
+            log(f"  {mb(os.path.getsize(f)):>10}  {f}")
+    if not confirm(f"Delete these older cached files ({mb(total)})?"):
+        log("  kept")
+        return
+    for d, files in old:
+        for f in files:
+            os.remove(f)
+            log(f"  removed {f}")
+        if not os.listdir(d):
+            os.rmdir(d)
+            log(f"  removed directory {d}")
+
+
+# ---------------------------------------------------------------- main flow
+
+def parse_args(argv):
+    here = os.path.dirname(os.path.realpath(__file__))
+    ap = argparse.ArgumentParser(prog="apkdelta", description="Delta-install an APK from a GitHub release.")
+    ap.add_argument("app", nargs="?", help="app name (apps/<app>.toml); omit to list configured apps")
+    ap.add_argument("tag", nargs="?", help="release tag (default: latest, which needs the network)")
+    ap.add_argument("--dry-run", action="store_true", help="show the transfer plan and stop")
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("--full", action="store_true", help="full download, no delta")
+    how.add_argument("--delta", action="store_true", help="try delta again after a recorded failure")
+    ap.add_argument("--no-install", action="store_true", help="download and verify only")
+    ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
+    ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"),
+                    help="cache root (default: %(default)s)")
+    ap.add_argument("--apps", default=os.environ.get("APKDELTA_APPS") or os.path.join(here, "apps"),
+                    help="config directory (default: %(default)s)")
+    ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
+    ap.add_argument("--version", action="version", version=f"apkdelta {APP_VERSION} ({REVISION_DATE})")
+    return ap.parse_args(argv)
+
+
+def run(argv=None):
+    a = parse_args(argv)
+    log(colored(f"apkdelta {APP_VERSION} ({REVISION_DATE})  started {utcnow()}", "1"))
+    if not a.app:
+        log(f"usage: apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]\n"
+            f"configured apps in {a.apps}: {', '.join(list_apps(a.apps)) or 'none'}")
+        return 2
+    cfg = load_config(a.apps, a.app)
+    pkg = cfg["package"]
+    appdir = os.path.join(os.path.abspath(a.dir), a.app)
+    log(f"  app {a.app}: {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
+    log(f"  cache {appdir}")
+
+    # ---- release: cache first, network only when needed
+    banner("Release")
+    cached = rel = None
+    if a.tag:
+        cached = cached_apk(appdir, a.tag, cfg["asset"])
+        if cached:
+            log(f"  cached and verified: {cached['path']}; no network needed")
+        else:
+            log(f"  no verified cache for {clean(a.tag)}; asking GitHub")
+            rel = release_by_tag(a.api, cfg, a.tag)
+    else:
+        try:
+            rel = latest_release(a.api, cfg)
+        except Fail as e:
+            tags = cached_tags(appdir)
+            if tags:
+                log(f"  cached tags installable offline (apkdelta {a.app} TAG): {clean(', '.join(tags))}")
+            raise e
+        cached = cached_apk(appdir, rel["tag"], cfg["asset"])
+        if cached and cached["sha"] != rel["sha"]:
+            warn("cached APK differs from the published asset (re-uploaded?); downloading again")
+            cached = None
+        elif cached:
+            log(f"  already cached and verified: {cached['path']}")
+    info = cached or rel
+    log(f"  {clean(info['tag'])}: {clean(info['name'])}, {info['size']} bytes ({mb(info['size'])}), sha256 {info['sha']}")
+
+    if cached and a.no_install:
+        log("  APK ready (not installed)")
+        print(cached["path"])
+        return 0
+
+    # ---- device
+    banner("Device")
+    adb = seed_path = None
+    state_known = False
+    try:
+        adb = Adb(a.serial)
+        seed_path = adb.installed_apk(pkg)
+        state_known = True
+        log(f"  installed: {seed_path}" if seed_path else f"  {pkg} is not installed (first install)")
+    except SeedFail as e:
+        warn(f"installed state unknown: {e}")
+    first = not (state_known and seed_path)
+
+    # ---- plan
+    banner("Transfer plan")
+    final = cached["path"] if cached else os.path.join(tag_dir(appdir, rel["tag"]), rel["name"])
+    segs = seed = remote = part = None
+    certs = {}
+    if cached:
+        log("  download: nothing (cached)")
+        if first:
+            src = LocalFile(final)
+            try:
+                certs = signer_certs(src, *parse_zip(src, src.size))
+            except Fail as e:
+                warn(f"cannot read the APK structure: {e}")
+    else:
+        size = rel["size"]
+        remote = Remote(rel["url"])
+        state = DeltaState(appdir)
+        part = Partial(final, rel)
+        if part.note:
+            warn(part.note)
+        probe = os.path.abspath(a.dir)
+        while not os.path.exists(probe):
+            probe = os.path.dirname(probe)
+        free = shutil.disk_usage(probe).free
+        need = size - part.have + MARGIN
+        log(f"  free space {mb(free)}; need up to {mb(need)} "
+            f"({'below 1 GiB' if need < GIB else f'{need / GIB:.1f} GiB'})")
+        if free < need:
+            raise Fail(f"not enough free space for {appdir}", 2)
+
+        why = None
+        failed = state.failure()
+        if a.full:
+            why = "--full"
+        elif not seed_path:
+            why = "no installed APK to use as seed"
+        elif failed and not a.delta:
+            why = (f"a delta failed for this app on {clean(failed.get('utc'))} "
+                   f"({clean(failed.get('reason'))}); --delta retries")
+        new = None
+        if not why or first:
+            try:
+                new = parse_zip(remote, size)
+            except Fail as e:
+                if e.code == 3:          # network trouble: stop, do not offer a full download instead
+                    raise
+                warn(f"cannot read the release APK's structure: {e}")
+                why = why or str(e)
+        if not why:
+            try:
+                seed = Seed(seed_path, adb)
+                seed_entries = parse_zip(seed, seed.size)[0]
+                segs = plan(new[0], seed_entries, size)
+                if not any(k == "copy" for k, *_ in segs):
+                    segs, why = None, "nothing reusable in the installed APK"
+            except SeedFail as e:
+                segs, why = None, str(e)
+            except Fail as e:
+                if e.code == 3:
+                    raise
+                segs, why = None, str(e)
+        if first and new:
+            certs = signer_certs(remote, *new)
+        if part.have:
+            log(f"  resume    : {mb(part.have)} already in {part.path}")
+        left = size - part.have
+        if segs:
+            todo = trim(segs, part.have)
+            copy = sum(e - s for k, s, e, _ in todo if k == "copy")
+            fetch = left - copy
+            log("  mode      : delta")
+            log(f"  from seed : {mb(copy)} in {sum(k == 'copy' for k, *_ in todo)} segment(s)")
+            log(f"  download  : {mb(fetch)} in {sum(k == 'fetch' for k, *_ in todo)} range request(s)")
+            log(f"  fallback  : full download of up to {mb(size)} if the delta fails")
+        else:
+            fetch = left
+            log(f"  mode      : full download ({why})")
+            log(f"  download  : {mb(fetch)} of {mb(size)}")
+            if part.have:
+                log(f"  fallback  : full download of {mb(size)} if the resumed file fails verification")
+        log(f"  planning used {mb(remote.bytes)} of network in {remote.requests} request(s)")
+        log(f"  save to   : {final}")
+    if not a.no_install:
+        log(f"  install   : adb -s {adb.serial} install -r" if adb else
+            "  install   : no usable adb device right now; it is looked for again after the download")
+
+    if first:
+        show_certs(certs)
+        if not certs and not a.no_install:
+            raise Fail("not installing: first install (or unknown state) without a readable signing certificate", 4)
+
+    if a.dry_run:
+        log("\n  --dry-run: stopping; nothing was written")
+        return 0
+
+    # ---- one confirmation for download and install
+    what = f"{a.app} {clean(info['tag'])}"
+    if cached:
+        question = f"Install cached {what} ({mb(info['size'])}) over {pkg}?"
+    elif a.no_install:
+        question = f"Download {what} ({mb(fetch)} to fetch), without installing?"
+    else:
+        question = f"Download {what} ({mb(fetch)} to fetch) and install it as {pkg}?"
+    if not confirm(question):
+        log("  cancelled; nothing changed")
+        return 0
+
+    if not cached:
+        transfer(rel, final, part, segs, seed, remote, state)
+        if first and certs:
+            src = LocalFile(final)
+            if set(signer_certs(src, *parse_zip(src, src.size))) != set(certs):
+                raise Fail(f"signing certificate in the downloaded APK differs from the one shown; "
+                           f"not installing {final}", 4)
+    if a.no_install:
+        log("  APK ready (not installed)")
+        print(final)
+        return 0
+
+    install(a, pkg, final)
+    prune(appdir, final)
+    print(final)
+    return 0
+
+
+def main(argv=None):
+    try:
+        return run(argv)
+    except Fail as e:
+        log(colored(f"\nERROR: {e}", "31"))
+        return e.code
+    except KeyboardInterrupt:
+        log("\n\ninterrupted; any partial download is kept and a rerun resumes it")
+        return 130
+    except (OSError, ValueError) as e:
+        log(colored(f"\nERROR: {type(e).__name__}: {e}", "31"))
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

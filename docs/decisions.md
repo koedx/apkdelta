@@ -1,0 +1,31 @@
+# Decisions (append-only)
+
+## 2026-11-29T06:27Z — apkdelta generalizes filen_delta
+What: New public repo; stdlib Python plus a thin fish function; one TOML file per app; command `apkdelta <app> [tag]` with --dry-run, --full, --no-install; assets without a SHA-256 digest are refused; first install shows the signing certificate; pruning is offered, never automatic. Not in v1: private repos, split APKs, zip64 delta, Actions artifacts. Ported from koedx/filen-apk-armv7 spec 17.
+Why: Plan confirmed by the user (handover of 2026-11-28T06:13Z).
+Supersedes: nothing.
+
+## 2026-11-29T06:27Z — One Python process owns the prompt and the install
+What: The plan, the single [y/N], the transfer, the install and the prune prompt are all in apkdelta.py.
+Why: One confirmation has to sit between planning and download.
+Supersedes: filen_delta's split (Python downloads, fish prompts and installs).
+
+## 2026-11-29T06:27Z — Cache is apks/<app>/<tag>/<asset>
+What: One directory per tag, sidecar format unchanged.
+Why: Asset names are configurable globs, so a flat <tag>-<asset> name is ambiguous.
+Supersedes: filen_delta's flat cache.
+
+## 2026-11-29T06:27Z — A partial file is a resumable prefix; bad ones are removed
+What: .part.json records the target and seed use; delta and full resume the same .part; failed verification deletes it, with one in-run full retry when seed bytes or an earlier partial were involved. A mid-assembly seed failure keeps the bytes before the failing segment.
+Why: Fixes the refetch-on-rerun and reuse-a-bad-file bugs, and saves bandwidth.
+Supersedes: filen_delta keeping a failed .part for inspection and discarding all assembled bytes on seed failure.
+
+## 2026-11-29T06:27Z — What counts as a failed delta
+What: A mid-assembly seed read failure or a verification failure of a file holding seed bytes. Not network errors or planning problems. A new --delta flag retries; success clears the record.
+Why: "One failed delta defaults the app to full" needs a definition and a way back.
+Supersedes: nothing.
+
+## 2026-11-29T06:27Z — Stricter device choice and planning errors
+What: Only loopback names are preferred over other devices; otherwise a sole device, else an error. ANDROID_SERIAL is honoured. A network error while planning stops the run.
+Why: filen_delta preferred any ...:5555 entry, which could be another tablet; and a dropped connection should not turn into an offer to download everything.
+Supersedes: filen_delta's device preference and its fallback to a full plan on planning network errors.

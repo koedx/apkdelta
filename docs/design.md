@@ -1,0 +1,52 @@
+# Design
+
+## Pieces
+- `apkdelta.py`: the whole tool, Python 3.11+ standard library only. Logs go to stderr; stdout carries only the verified APK path. `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
+- `apkdelta.fish`: the `apkdelta` fish function; passes arguments through. `APKDELTA_HOME` overrides the clone path (default ~/dev/apkdelta/repo).
+- `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
+
+## App config
+| Key | Meaning |
+|---|---|
+| repo | `owner/name` of a public GitHub repo |
+| asset | Asset file name or glob; it must match at most one asset per release |
+| package | Android package id |
+| latest | `newest` (default): newest published, non-draft, non-prerelease. `run-number`: highest `-runN` tag suffix among non-draft releases, prereleases included |
+
+"Latest" looks at the 30 most recent releases. A release whose matching asset lacks a SHA-256 digest is skipped with a warning; asking for such a tag by name is refused.
+
+## Usage
+`apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
+
+## Cache
+`~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`); `APKDELTA_APKS` overrides the root. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
+
+## Flow
+1. Release: cache first when a tag is given; otherwise REST metadata, then cache.
+2. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device. With none online, `adb connect localhost:5555` is tried once.
+3. Plan: free space (bytes still to write + 64 MB), delta or full, bytes to fetch, fallback cost, target path. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed.
+4. One `[y/N]` covers download and install (download only with `--no-install`; install only for a cached APK). `--dry-run` stops before it and writes nothing.
+5. Transfer, verify, `adb install -r` (streamed), show path, versionName, primaryCpuAbi, lastUpdateTime.
+6. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
+
+## Delta
+- Seed: the installed base.apk, read with `adb exec-out "tail -c +N file | head -c M"`.
+- An entry's byte region is reused when name, CRC, sizes, method, flags and region length all match. Regions contiguous in both files are coalesced; copy runs under 64 KiB are fetched. Everything else (changed entries, signing block, central directory) is fetched, one Range request per gap. Multi-range is never used (the release CDN returns 501).
+- Redirects are resolved once, re-resolved on error; 5 tries per range; each response must be 206 with a matching Content-Range.
+- zip64, or a seed that cannot be read or parsed while planning, means a full download. A network error while planning stops the run.
+
+## Partial files and resume
+- `<asset>.part` is always a prefix of the target APK, whichever source its bytes came from, so a delta or a full download can continue it.
+- `<asset>.part.json` records the target's sha256 and size and whether any byte came from the seed. A partial without a matching record, or larger than the target, is overwritten.
+- Interruption or network failure keeps the partial; a rerun resumes it.
+- Seed read failure mid-assembly: bytes of the failing segment are dropped and the rest is downloaded in full.
+- Failed verification removes the partial. If the file used seed bytes or resumed an earlier partial, one full download from byte 0 follows in the same run; a failure then removes it too (exit 4).
+
+## Delta failure memory
+A seed read failure mid-assembly, or a failed verification of a file containing seed bytes, writes `<app>/state.json`; later runs for that app download in full. `--delta` tries delta again, and success removes the record. Network interruptions and planning problems are not recorded.
+
+## Signing certificate
+Read from the APK Signing Block (v2, v3, v3.1), else from the v1 META-INF signature file, fetched by range before any download. It is what the APK declares: apkdelta does not verify the signature (Android does at install). After a first-install download the certificate is read again from the verified file and must match the one shown.
+
+## Not in v1
+Private repos, split APKs, zip64 delta, GitHub Actions artifacts.

@@ -1,0 +1,5 @@
+# Filen armv7 builds. See docs/design.md for the keys.
+repo = "koedx/filen-apk-armv7"
+asset = "Filen-armv7.apk"
+package = "io.filen.app"
+latest = "run-number"

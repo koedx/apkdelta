@@ -1,0 +1,460 @@
+"""Local tests: synthetic APKs, a Range-capable mock GitHub, and a fake adb. No device or network needed.
+
+Run from the repo root:  python3 -m unittest discover -s tests -v
+"""
+import contextlib, hashlib, http.server, importlib.util, io, json, os, random, shutil, struct
+import subprocess, sys, tempfile, threading, unittest, zipfile
+from unittest import mock
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("apkdelta", os.path.join(ROOT, "apkdelta.py"))
+ad = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ad)
+
+PKG = "com.example.app"
+
+FAKE_ADB = r'''#!/usr/bin/env python3
+import os, re, subprocess, sys
+env = os.environ
+args = sys.argv[1:]
+devices = [d for d in env.get("FAKE_DEVICES", "emulator-5554").split(",") if d]
+if args[0] == "devices":
+    print("List of devices attached")
+    for d in devices: print(d + "\tdevice")
+    sys.exit(0)
+if args[0] == "connect": sys.exit(0)
+assert args[0] == "-s"
+serial, verb, rest = args[1], args[2], args[3:]
+if serial not in devices: sys.exit("error: device not found")
+apk, pkg = env.get("FAKE_INSTALLED", ""), "com.example.app"
+if verb == "shell":
+    cmd = rest[0]
+    if cmd.startswith("pm list packages"):
+        if apk: print("package:" + pkg)
+    elif cmd.startswith("pm path"): print("package:/data/app/x==/base.apk")
+    elif cmd.startswith("stat"): print(os.path.getsize(apk))
+    elif cmd.startswith("dumpsys"): print("    versionName=1.0")
+    else: sys.exit("unknown shell command " + cmd)
+elif verb == "exec-out":
+    m = re.fullmatch(r"tail -c \+(\d+) \S+ \| head -c (\d+)", rest[0])
+    start, n = int(m.group(1)) - 1, int(m.group(2))
+    data = open(apk, "rb").read()[start:start + n]
+    limit = int(env.get("FAKE_TRUNCATE_OVER", "0"))
+    if limit and n > limit: data = b"x" * (limit // 2)
+    sys.stdout.buffer.write(data)
+elif verb == "install":
+    with open(env["FAKE_LOG"], "a") as f: f.write(" ".join([serial, *rest]) + "\n")
+    if env.get("FAKE_INSTALL_FAIL"): sys.exit(1)
+    print("Success")
+'''
+
+
+def make_apk(path, entries, cert=None, v1=None):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        for name, data in entries:
+            z.writestr(zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0)), data)
+        if v1:
+            z.writestr(zipfile.ZipInfo("META-INF/CERT.RSA", (2020, 1, 1, 0, 0, 0)), v1,
+                       compress_type=zipfile.ZIP_DEFLATED)
+    raw = bytearray(buf.getvalue())
+    if cert:
+        def lp(b): return struct.pack("<I", len(b)) + b
+        signed = lp(b"") + lp(lp(cert)) + lp(b"")
+        value = lp(lp(lp(signed) + lp(b"") + lp(b"")))
+        pair = struct.pack("<QI", len(value) + 4, 0x7109871A) + value
+        size = len(pair) + 24
+        block = struct.pack("<Q", size) + pair + struct.pack("<Q", size) + b"APK Sig Block 42"
+        eocd = raw.rfind(b"PK\x05\x06")
+        cd = struct.unpack_from("<I", raw, eocd + 16)[0]
+        struct.pack_into("<I", raw, eocd + 16, cd + len(block))
+        raw[cd:cd] = block
+    with open(path, "wb") as f:
+        f.write(raw)
+    return bytes(raw)
+
+
+class Hub:
+    """Mock GitHub: releases API plus an asset host that redirects and serves single ranges."""
+
+    def __init__(self):
+        self.releases, self.files = [], {}
+        self.cut_after = None      # total asset bytes to serve before every connection is dropped
+        self.served = 0
+        self.api_hits = 0
+        hub = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, body, headers=()):
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                p = self.path.split("?")[0]
+                if p.startswith("/repos/"):
+                    hub.api_hits += 1
+                    if p.endswith("/releases"):
+                        return self.send(200, json.dumps(hub.releases).encode())
+                    tag = p.rsplit("/", 1)[1].replace("%2F", "/")
+                    for r in hub.releases:
+                        if r["tag_name"] == tag:
+                            return self.send(200, json.dumps(r).encode())
+                    return self.send(404, b"{}")
+                if p.startswith("/dl/"):
+                    return self.send(302, b"", [("Location", "/signed/" + p[4:])])
+                data = hub.files[p[len("/signed/"):]]
+                a, b = self.headers["Range"].split("=")[1].split("-")
+                a, b = int(a), min(int(b), len(data) - 1)
+                body = data[a:b + 1]
+                short = body
+                if hub.cut_after is not None:
+                    short = body[:max(hub.cut_after - hub.served, 0)]
+                hub.served += len(short)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {a}-{b}/{len(data)}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(short)
+                if len(short) < len(body):
+                    self.close_connection = True
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def add(self, tag, data, digest=True, prerelease=False, draft=False, published="2026-01-01T00:00:00Z",
+            name="App-armv7.apk"):
+        key = f"{tag}/{name}"
+        self.files[key] = data
+        self.releases = [r for r in self.releases if r["tag_name"] != tag]
+        self.releases.append(dict(
+            tag_name=tag, draft=draft, prerelease=prerelease, published_at=published,
+            assets=[dict(name=name, size=len(data), browser_download_url=f"{self.url}/dl/{key}",
+                         digest="sha256:" + hashlib.sha256(data).hexdigest() if digest else None)]))
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.certdir = tempfile.mkdtemp()
+        cls.cert = cls.p7 = None
+        if shutil.which("openssl"):
+            d = cls.certdir
+            run = lambda *a: subprocess.run(a, check=True, capture_output=True).stdout
+            run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{d}/k.pem",
+                "-out", f"{d}/c.pem", "-days", "2", "-subj", "/CN=Test Signer/O=apkdelta tests/C=US")
+            cls.cert = run("openssl", "x509", "-in", f"{d}/c.pem", "-outform", "DER")
+            cls.p7 = run("openssl", "crl2pkcs7", "-nocrl", "-certfile", f"{d}/c.pem", "-outform", "DER")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.certdir)
+
+    def setUp(self):
+        if not self.cert:
+            self.skipTest("openssl needed to make a test certificate")
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        j = lambda *p: os.path.join(self.tmp, *p)
+        self.cache, self.apps, bindir = j("apks"), j("apps"), j("bin")
+        os.makedirs(self.apps)
+        os.makedirs(bindir)
+        self.config()
+        with open(j("bin", "adb"), "w") as f:
+            f.write(FAKE_ADB)
+        os.chmod(j("bin", "adb"), 0o755)
+        rnd = random.Random(1)
+        lib, assets, small = rnd.randbytes(5_000_000), rnd.randbytes(2_000_000), rnd.randbytes(300)
+        self.v1 = make_apk(j("v1.apk"), [("classes.dex", rnd.randbytes(900_000)), ("lib/a.so", lib),
+                                         ("res/x", small), ("assets/b", assets)], self.cert)
+        self.v2 = make_apk(j("v2.apk"), [("classes.dex", rnd.randbytes(1_000_000)), ("lib/a.so", lib),
+                                         ("res/x", small), ("assets/b", assets)], self.cert)
+        self.hub = Hub()
+        self.addCleanup(self.hub.server.server_close)
+        self.addCleanup(self.hub.server.shutdown)
+        self.hub.add("v2", self.v2)
+        self.installlog = j("install.log")
+        self.env = dict(PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=self.installlog,
+                        FAKE_INSTALLED=j("v1.apk"))
+        self.final = j("apks", "ex", "v2", "App-armv7.apk")
+
+    def config(self, latest="newest", asset="App-*.apk"):
+        with open(os.path.join(self.apps, "ex.toml"), "w") as f:
+            f.write(f'repo = "o/r"\nasset = "{asset}"\npackage = "{PKG}"\nlatest = "{latest}"\n')
+
+    def go(self, *args, answers="y\ny\n", env=None):
+        out, err = io.StringIO(), io.StringIO()
+        e = {**self.env, **(env or {})}
+        argv = ["ex", *args, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
+        with mock.patch.dict(os.environ, e), mock.patch.object(sys, "stdin", io.StringIO(answers)), \
+                mock.patch.object(ad.time, "sleep", lambda s: None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ.pop("ANDROID_SERIAL", None)
+            rc = ad.main(argv)
+        self.out, self.log = out.getvalue(), err.getvalue()
+        return rc
+
+    def ok(self, *args, **kw):
+        rc = self.go(*args, **kw)
+        self.assertEqual(rc, 0, self.log)
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def installs(self):
+        return self.read(self.installlog).decode().splitlines() if os.path.exists(self.installlog) else []
+
+    def state(self):
+        return os.path.join(self.cache, "ex", "state.json")
+
+    def make_part(self, data, seed=False):
+        os.makedirs(os.path.dirname(self.final), exist_ok=True)
+        with open(self.final + ".part", "wb") as f:
+            f.write(data)
+        with open(self.final + ".part.json", "w") as f:
+            json.dump(dict(sha256=hashlib.sha256(self.v2).hexdigest(), size=len(self.v2), seed=seed), f)
+
+
+class Flows(Base):
+    def test_delta_update(self):
+        self.ok()
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertIn("mode      : delta", self.log)
+        self.assertLess(self.hub.served, len(self.v2) // 4)
+        self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}"])
+        self.assertEqual(self.out.strip(), self.final)
+        self.assertNotIn("Signing certificate", self.log)
+        self.assertFalse(os.path.exists(self.final + ".part"))
+        self.assertFalse(os.path.exists(self.final + ".part.json"))
+
+    def test_one_prompt_covers_download_and_install(self):
+        self.ok(answers="y\n")
+        self.assertEqual(len(self.installs()), 1)
+        self.assertEqual(self.log.count("[y/N]"), 1)
+
+    def test_declined_and_dry_run_write_nothing(self):
+        for args, ans in ((("--dry-run",), ""), ((), "n\n"), ((), "")):
+            self.ok(*args, answers=ans)
+            self.assertFalse(os.path.exists(self.cache))
+            self.assertEqual(self.installs(), [])
+
+    def test_first_install_shows_certificate(self):
+        self.ok(env={"FAKE_INSTALLED": ""})
+        fp = hashlib.sha256(self.cert).hexdigest().upper()
+        self.assertIn(":".join(fp[i:i + 2] for i in range(0, 64, 2)), self.log)
+        self.assertIn("CN=Test Signer, O=apkdelta tests", self.log.replace("C=US, ", ""))
+        self.assertLess(self.log.index("SHA-256 :"), self.log.index("[y/N]"))
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_first_install_v1_certificate(self):
+        data = make_apk(os.path.join(self.tmp, "s.apk"), [("a", b"1" * 100)], v1=self.p7)
+        self.hub.add("v2", data)
+        self.ok(env={"FAKE_INSTALLED": ""})
+        self.assertIn("schemes : v1", self.log)
+        self.assertIn("CN=Test Signer", self.log)
+
+    def test_first_install_without_certificate_is_refused(self):
+        self.hub.add("v2", make_apk(os.path.join(self.tmp, "s.apk"), [("a", b"1" * 100)]))
+        self.assertEqual(self.go(env={"FAKE_INSTALLED": ""}), 4, self.log)
+        self.assertEqual(self.installs(), [])
+
+    def test_cached_tag_installs_offline(self):
+        self.ok("v2", "--no-install")
+        self.assertEqual(self.installs(), [])
+        self.hub.releases, self.hub.files, self.hub.api_hits = [], {}, 0
+        self.hub.server.shutdown()
+        self.hub.server.server_close()
+        self.ok("v2")
+        self.assertEqual(self.hub.api_hits, 0)
+        self.assertEqual(len(self.installs()), 1)
+        self.assertEqual(self.go(), 3)                       # latest needs the network
+        self.assertIn("cached tags installable offline", self.log)
+
+    def test_install_failure_keeps_apk(self):
+        self.assertEqual(self.go(env={"FAKE_INSTALL_FAIL": "1"}), 1)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_no_adb_downloads_full_and_keeps_apk(self):
+        self.assertEqual(self.go(env={"FAKE_DEVICES": ""}), 1, self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertIn("installed state unknown", self.log)
+
+    def test_device_choice(self):
+        self.ok(env={"FAKE_DEVICES": "192.168.1.9:5555,emulator-5554"})
+        self.assertTrue(self.installs()[0].startswith("emulator-5554 "))
+        self.assertEqual(self.go("--serial", "192.168.1.9:5555", "--dry-run",
+                                 env={"FAKE_DEVICES": "192.168.1.9:5555,abc"}), 0)
+        self.assertIn("adb -s 192.168.1.9:5555 install", self.log)
+        self.ok("--dry-run", env={"FAKE_DEVICES": "192.168.1.9:5555,abc"})
+        self.assertIn("several adb devices", self.log)
+
+    def test_prune_offers_older_only_and_asks(self):
+        self.hub.add("v1", self.v1, published="2025-01-01T00:00:00Z")
+        self.ok("v1")
+        old = os.path.join(self.cache, "ex", "v1", "App-armv7.apk")
+        os.utime(old, (1, 1))
+        os.utime(old + ".sha256", (1, 1))
+        self.ok("v2", answers="y\nn\n")
+        self.assertTrue(os.path.exists(old))
+        self.ok("v2", answers="y\ny\n")
+        self.assertFalse(os.path.exists(os.path.dirname(old)))
+        self.assertTrue(os.path.exists(self.final))
+        self.ok("v2", answers="y\n")
+        self.assertIn("no older cached APKs", self.log)
+
+
+class Releases(Base):
+    def test_digest_required(self):
+        self.hub.add("v3", self.v2, digest=False, published="2026-02-01T00:00:00Z")
+        self.assertEqual(self.go("v3"), 4)
+        self.ok("--dry-run")
+        self.assertIn("skipping v3", self.log)
+        self.assertIn("  v2: App-armv7.apk", self.log)
+
+    def test_latest_newest_ignores_prerelease_and_draft(self):
+        self.hub.add("v9", self.v2, prerelease=True, published="2026-09-01T00:00:00Z")
+        self.hub.add("v8", self.v2, draft=True, published="2026-08-01T00:00:00Z")
+        self.hub.add("v1", self.v1, published="2025-01-01T00:00:00Z")
+        self.ok("--dry-run")
+        self.assertIn("  v2: App-armv7.apk", self.log)
+
+    def test_latest_run_number(self):
+        self.config("run-number")
+        self.hub.releases = []
+        self.hub.add("a-run10", self.v2, prerelease=True, published="2025-01-01T00:00:00Z")
+        self.hub.add("b-run9", self.v2, published="2026-09-01T00:00:00Z")
+        self.ok("--dry-run")
+        self.assertIn("  a-run10: App-armv7.apk", self.log)
+
+    def test_tag_with_slash(self):
+        self.hub.add("rel/1", self.v2)
+        self.ok("rel/1")
+        self.assertTrue(os.path.exists(os.path.join(self.cache, "ex", "rel%2F1", "App-armv7.apk")))
+
+    def test_bad_inputs(self):
+        self.assertEqual(self.go(".."), 2)
+        self.assertEqual(self.go("nope"), 3)
+        self.config(asset="*")
+        self.hub.releases[0]["assets"].append(dict(self.hub.releases[0]["assets"][0], name="other.apk"))
+        self.assertEqual(self.go("v2"), 2)
+        self.assertIn("matches several assets", self.log)
+
+
+class Resume(Base):
+    def test_interrupted_delta_resumes(self):
+        self.hub.cut_after = 600_000
+        self.assertEqual(self.go(), 3, self.log)
+        have = os.path.getsize(self.final + ".part")
+        self.assertGreater(have, 0)
+        self.assertFalse(os.path.exists(self.state()), "a network failure is not a delta failure")
+        self.hub.cut_after, self.hub.served = None, 0
+        self.ok()
+        self.assertIn("resuming", self.log)
+        self.assertIn("mode      : delta", self.log)
+        self.assertLess(self.hub.served, 1_100_000 - have + 200_000)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_resume_inside_a_copy_segment(self):
+        cut = 3_000_000
+        self.make_part(self.v2[:cut], seed=True)
+        self.ok()
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertNotIn("fallback) =====", self.log)
+
+    def test_interrupted_full_download_resumes(self):
+        self.hub.cut_after = 3_000_000
+        self.assertEqual(self.go("--full"), 3)
+        have = os.path.getsize(self.final + ".part")
+        self.hub.cut_after, self.hub.served = None, 0
+        self.ok("--full")
+        self.assertEqual(self.hub.served, len(self.v2) - have + 1, self.log)   # +1: redirect probe byte
+
+    def test_ctrl_c_keeps_partial(self):
+        self.make_part(self.v2[:1000])
+        with mock.patch.object(ad, "download", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.go("--full"), 130)
+        self.assertEqual(os.path.getsize(self.final + ".part"), 1000)
+
+    def test_complete_good_partial_is_published(self):
+        self.make_part(self.v2)
+        self.ok("--full")
+        self.assertEqual(self.hub.served, 0)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_complete_bad_partial_is_not_reused(self):
+        for args in (("--full",), ()):
+            self.make_part(bytes(len(self.v2)))
+            self.ok(*args)
+            self.assertEqual(self.read(self.final), self.v2, self.log)
+            os.remove(self.final)
+            self.assertFalse(os.path.exists(self.state()))
+
+    def test_persistently_bad_asset_leaves_nothing_behind(self):
+        self.hub.files["v2/App-armv7.apk"] = self.v2[:-1] + b"!"
+        for _ in range(2):
+            self.assertEqual(self.go("--full"), 4, self.log)
+            self.assertIn("downloading from byte 0", self.log)
+            self.assertFalse(os.path.exists(self.final + ".part"))
+            self.assertFalse(os.path.exists(self.final))
+        self.assertEqual(self.installs(), [])
+
+    def test_bad_seeded_partial_counts_against_delta(self):
+        self.make_part(bytes(len(self.v2)), seed=True)
+        self.ok()
+        self.assertEqual(self.read(self.final), self.v2, self.log)
+        self.assertTrue(os.path.exists(self.state()))
+
+    def test_stale_partials_are_overwritten(self):
+        os.makedirs(os.path.dirname(self.final))
+        with open(self.final + ".part", "wb") as f:          # no .part.json: unknown origin
+            f.write(b"junk" * 100)
+        self.ok()
+        self.assertIn("another or unknown asset", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+
+
+class DeltaFailures(Base):
+    def test_seed_failure_mid_assembly(self):
+        self.ok(env={"FAKE_TRUNCATE_OVER": "1000000"})
+        self.assertEqual(self.read(self.final), self.v2, self.log)
+        self.assertIn("falling back to a full download", self.log)
+        self.assertNotIn("downloading from byte 0", self.log)
+        self.assertTrue(os.path.exists(self.state()))
+        os.remove(self.final)
+        self.ok("--dry-run")
+        self.assertIn("mode      : full download (a delta failed", self.log)
+        self.ok("--delta")
+        self.assertIn("mode      : delta", self.log)
+        self.assertFalse(os.path.exists(self.state()))
+
+    def test_corrupt_seed_falls_back_and_is_remembered(self):
+        bad = bytearray(self.v1)
+        bad[3_000_000] ^= 1                                  # content differs, zip metadata does not
+        path = os.path.join(self.tmp, "bad.apk")
+        with open(path, "wb") as f:
+            f.write(bad)
+        self.ok(env={"FAKE_INSTALLED": path})
+        self.assertIn("Full download from byte 0 (fallback)", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertTrue(os.path.exists(self.state()))
+
+    def test_unusable_seed_is_not_a_recorded_failure(self):
+        path = os.path.join(self.tmp, "nozip")
+        with open(path, "wb") as f:
+            f.write(b"0" * 1000)
+        self.ok(env={"FAKE_INSTALLED": path})
+        self.assertIn("mode      : full download (no zip", self.log)
+        self.assertFalse(os.path.exists(self.state()))
+
+
+if __name__ == "__main__":
+    unittest.main()

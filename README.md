@@ -9,7 +9,7 @@ Built for Termux + fish on an Android tablet that reaches itself over loopback a
 Needs `python` (3.11 or newer), `android-tools` and `git`.
 
 ```fish
-git clone --progress -b v0.1.0-port https://github.com/koedx/apkdelta ~/dev/apkdelta/repo
+git clone --progress https://github.com/koedx/apkdelta ~/dev/apkdelta/repo
 mkdir -pv ~/.config/fish/functions
 ln -sv ~/dev/apkdelta/repo/apkdelta.fish ~/.config/fish/functions/apkdelta.fish
 ```

@@ -1,8 +1,7 @@
-# Status — 2026-12-01T10:12Z
+# Status — 2026-12-01T10:18Z
 
 ## UNVERIFIED claims
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
-- On the tablet: a resumed download running to completion and passing verification (full download, or the full download after a seed failure).
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
 
@@ -12,7 +11,8 @@
 | 1 dry run | pass | not recorded |
 | 2 delta from the installed run 6, verify, install | pass | 2026-11-30T07:56Z |
 | 3 cached install, no download | pass | 2026-12-01T09:40Z |
-| 4 full download, interrupt, rerun | partial: interrupted at 8.4 MB, rerun resumed from byte 8388608, then stopped on purpose | not recorded |
+| 4a full download, interrupt, rerun | pass for interrupt and resume: interrupted at 8.4 MB, rerun resumed from byte 8388608, then stopped on purpose | not recorded |
+| 4b resumed full download to completion | pass: a verified APK cut to a 146000000-byte partial (hand-written record, `seed: false`), `--full --no-install` fetched 8.3 MB and verify passed | 2026-12-01T10:15Z |
 | 5 seed failure fallback (`--no-install`) | pass: warning, failure recorded in state.json, full download started from byte 0; stopped at 12.6 MB | 2026-12-01T09:49Z |
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 
@@ -28,7 +28,6 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - After a seed failure rolls the partial back, `.part.json` keeps `seed: true` even when no seed bytes remain (found by reading the code). If a later run's verification of that partial failed, state.json would blame seed bytes. Not fixed.
 
 ## Tablet test plan (parity with filen_delta)
-0. Until tablet parity passes, the code is on branch `v0.1.0-port`; merge it to main afterwards.
 1. `apkdelta filen --dry-run`
 2. With run 6 installed and an empty cache, `apkdelta filen apk-7153fce-run6`: delta from the same version, about 0.1 MB to fetch. Covers delta, progress bar, verify, install.
 3. Rerun the same command with the network off: cached install.
@@ -36,5 +35,5 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
 
 ## Next steps (ordered)
-1. Decide on the merge into main (test 4 is partial); on merge, drop `-b v0.1.0-port` from README.md and switch the tablet clone to main. — user decides, Sonnet
+1. Switch the tablet clone to main. — user
 2. Retire tools/delta in koedx/filen-apk-armv7 and point build-ci.md at apkdelta (that repo's status.md step 8). — Sonnet

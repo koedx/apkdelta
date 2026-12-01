@@ -29,3 +29,8 @@ Supersedes: nothing.
 What: Only loopback names are preferred over other devices; otherwise a sole device, else an error. ANDROID_SERIAL is honoured. A network error while planning stops the run.
 Why: filen_delta preferred any ...:5555 entry, which could be another tablet; and a dropped connection should not turn into an offer to download everything.
 Supersedes: filen_delta's device preference and its fallback to a full plan on planning network errors.
+
+## 2026-12-01T10:18Z — Merge 0.1.0 into main
+What: v0.1.0-port is fast-forwarded into main after tablet tests 1-5. Test 4 passed in two parts: a real interrupt and resume, then completion and verification from a partial cut from a verified APK. First install and pruning stay UNVERIFIED.
+Why: The user approved merging once the resume check passed.
+Supersedes: nothing.

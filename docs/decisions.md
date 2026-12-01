@@ -39,3 +39,8 @@ Supersedes: nothing.
 What: `private = true` in an app config makes apkdelta read releases with a token from APKDELTA_TOKEN, GH_TOKEN, GITHUB_TOKEN or `gh auth token`, and download through the API asset URL. The token is sent only to the API host, looked up only when the network is needed, and never logged. First user: koedx/tbdm (apps/tbdm.toml).
 Why: The user chose private-repo support over making tbdm public (2026-12-01).
 Supersedes: "Private repos" under Not in v1.
+
+## 2026-12-01T22:58Z — Per-app cache directory
+What: An app config may set `cache`, the app's cache directory (tbdm: `~/dev/tbdm/apk`). `--dir` / `APKDELTA_APKS` still set one root for all apps and win when given; otherwise the default stays `~/dev/apkdelta/apks/<app>`.
+Why: The user keeps each project's non-git files, APKs included, in `~/dev/<project>/`.
+Supersedes: the single cache root in "Cache is apks/<app>/<tag>/<asset>".

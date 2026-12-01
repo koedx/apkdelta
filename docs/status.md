@@ -1,4 +1,4 @@
-# Status — 2026-12-01T10:18Z
+# Status — 2026-12-01T10:31Z
 
 ## UNVERIFIED claims
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
@@ -35,5 +35,5 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
 
 ## Next steps (ordered)
-1. Switch the tablet clone to main. — user
-2. Retire tools/delta in koedx/filen-apk-armv7 and point build-ci.md at apkdelta (that repo's status.md step 8). — Sonnet
+1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
+2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01).

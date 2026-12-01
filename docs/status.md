@@ -1,6 +1,7 @@
-# Status — 2026-12-01T10:31Z
+# Status — 2026-12-01T23:20Z
 
 ## UNVERIFIED claims
+- Private repos (0.2.0): GitHub's real API asset URL redirects to a signed URL that serves single Range requests with 206, and private release assets carry a `digest`. Tested only against the mock in tests/.
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.

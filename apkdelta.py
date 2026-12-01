@@ -17,8 +17,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.1.0"
-REVISION_DATE = "2026-11-29"
+APP_VERSION = "0.2.0"
+REVISION_DATE = "2026-12-01"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 CHUNK = 1 << 20
@@ -124,10 +124,13 @@ def load_config(apps_dir, app):
             cfg = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         raise Fail(f"{path}: {e}", 2)
-    unknown = set(cfg) - {"repo", "asset", "package", "latest"}
+    unknown = set(cfg) - {"repo", "asset", "package", "latest", "private"}
     if unknown:
         raise Fail(f"{path}: unknown key(s) {sorted(unknown)}", 2)
     cfg.setdefault("latest", "newest")
+    cfg.setdefault("private", False)
+    if not isinstance(cfg["private"], bool):
+        raise Fail(f"{path}: key 'private' must be true or false", 2)
     rules = {
         "repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
         "asset": r"[^/\\]+",
@@ -149,18 +152,50 @@ def list_apps(apps_dir):
 
 # ---------------------------------------------------------------- HTTP
 
+TOKEN_ENV = ("APKDELTA_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+
+
+def github_token():
+    """Token for a private repo: APKDELTA_TOKEN, GH_TOKEN or GITHUB_TOKEN, else `gh auth token`.
+    It is sent only to the GitHub API host, never to the download host, and never logged."""
+    for name in TOKEN_ENV:
+        if os.environ.get(name, "").strip():
+            log(f"  GitHub token: from ${name}")
+            return os.environ[name].strip()
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            p = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            p = None
+        if p and p.returncode == 0 and p.stdout.strip():
+            log("  GitHub token: from `gh auth token`")
+            return p.stdout.strip()
+    raise Fail("this app's repo is private and no GitHub token was found: set GH_TOKEN (or APKDELTA_TOKEN), "
+               "or log in with `gh auth login`", 2)
+
+
+def api_headers(token, accept="application/vnd.github+json"):
+    h = {"Accept": accept, "User-Agent": AGENT, "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
 
 
-def http_json(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": AGENT})
+def http_json(url, token=None):
+    req = urllib.request.Request(url, headers=api_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
-        hint = {404: " (no such repo or release; private repos are not supported)",
+        hint = {401: " (the GitHub token was rejected; renew it)",
+                404: " (no such repo or release" + (", or the token can't read this repo)" if token else
+                                                    "; for a private repo set private = true in its config)"),
                 403: " (possibly the unauthenticated API rate limit; try again later)",
                 429: " (API rate limit; try again later)"}.get(e.code, "")
         raise Fail(f"GitHub API returned {e.code} for {url}{hint}")
@@ -168,12 +203,16 @@ def http_json(url):
         raise Fail(f"GitHub API unreachable: {e}")
 
 
-def resolve(url):
-    """Follow redirects manually and return the final (signed) URL."""
+def resolve(url, token=None):
+    """Follow redirects manually and return the final (signed) URL. With a token, [url] is the API
+    asset URL: only that first request carries the token; the signed URL it redirects to does not."""
     opener = urllib.request.build_opener(_NoRedirect)
     cur = url
-    for _ in range(5):
-        req = urllib.request.Request(cur, headers={"User-Agent": AGENT, "Range": "bytes=0-0"})
+    for hop in range(5):
+        headers = {"User-Agent": AGENT, "Range": "bytes=0-0"}
+        if token and hop == 0:
+            headers.update(api_headers(token, "application/octet-stream"))
+        req = urllib.request.Request(cur, headers=headers)
         try:
             with opener.open(req, timeout=30):
                 return cur
@@ -188,8 +227,9 @@ def resolve(url):
 class Remote:
     """Single-range reader with URL re-resolution and retry."""
 
-    def __init__(self, page_url):
+    def __init__(self, page_url, token=None):
         self.page_url = page_url
+        self.token = token
         self.url = None
         self.requests = 0
         self.bytes = 0
@@ -202,7 +242,9 @@ class Remote:
             try:
                 if self.url is None or attempt > 0:
                     log("  resolving release URL ...")
-                    self.url = resolve(self.page_url)
+                    self.url = resolve(self.page_url, self.token)
+                    if self.token and self.url == self.page_url:
+                        raise Fail("GitHub served the private asset without a redirect; not supported", 3)
                 req = urllib.request.Request(self.url, headers={
                     "Range": f"bytes={pos}-{end - 1}", "User-Agent": AGENT})
                 self.requests += 1
@@ -580,25 +622,27 @@ def match_asset(rel, pattern):
     return hits[0] if hits else None
 
 
-def describe(tag, asset):
+def describe(tag, asset, private=False):
     m = DIGEST.fullmatch(asset.get("digest") or "")
     if not m:
         raise Fail(f"{clean(asset['name'])} in {clean(tag)} has no SHA-256 digest; refusing it", 4)
-    return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=asset["browser_download_url"])
+    # A private repo's browser URL needs a web login; its API asset URL takes the token.
+    url = asset["url"] if private else asset["browser_download_url"]
+    return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=url)
 
 
-def release_by_tag(api, cfg, tag):
-    rel = http_json(f"{api}/repos/{cfg['repo']}/releases/tags/{urllib.parse.quote(tag, safe='')}")
+def release_by_tag(api, cfg, tag, token=None):
+    rel = http_json(f"{api}/repos/{cfg['repo']}/releases/tags/{urllib.parse.quote(tag, safe='')}", token)
     asset = match_asset(rel, cfg["asset"])
     if not asset:
         raise Fail(f"release {clean(tag)} has no asset matching {cfg['asset']!r}", 3)
-    return describe(tag, asset)
+    return describe(tag, asset, cfg["private"])
 
 
-def latest_release(api, cfg):
+def latest_release(api, cfg, token=None):
     rule = cfg["latest"]
     cands = []
-    for r in http_json(f"{api}/repos/{cfg['repo']}/releases?per_page=30"):
+    for r in http_json(f"{api}/repos/{cfg['repo']}/releases?per_page=30", token):
         if r.get("draft") or (rule == "newest" and r.get("prerelease")):
             continue
         asset = match_asset(r, cfg["asset"])
@@ -611,7 +655,7 @@ def latest_release(api, cfg):
     for _, tag, asset in cands:
         if DIGEST.fullmatch(asset.get("digest") or ""):
             log(f"  latest by rule '{rule}': {clean(tag)} ({len(cands)} release(s) have a matching asset)")
-            return describe(tag, asset)
+            return describe(tag, asset, cfg["private"])
         warn(f"skipping {clean(tag)}: its asset has no SHA-256 digest")
     raise Fail(f"no release with a SHA-256-verifiable asset matching {cfg['asset']!r}", 3)
 
@@ -942,6 +986,14 @@ def run(argv=None):
     log(f"  app {a.app}: {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
     log(f"  cache {appdir}")
 
+    tok = []
+
+    def token():
+        """The GitHub token for a private repo, looked up once and only when the network is used."""
+        if cfg["private"] and not tok:
+            tok.append(github_token())
+        return tok[0] if tok else None
+
     # ---- release: cache first, network only when needed
     banner("Release")
     cached = rel = None
@@ -951,10 +1003,10 @@ def run(argv=None):
             log(f"  cached and verified: {cached['path']}; no network needed")
         else:
             log(f"  no verified cache for {clean(a.tag)}; asking GitHub")
-            rel = release_by_tag(a.api, cfg, a.tag)
+            rel = release_by_tag(a.api, cfg, a.tag, token())
     else:
         try:
-            rel = latest_release(a.api, cfg)
+            rel = latest_release(a.api, cfg, token())
         except Fail as e:
             tags = cached_tags(appdir)
             if tags:
@@ -1002,7 +1054,7 @@ def run(argv=None):
                 warn(f"cannot read the APK structure: {e}")
     else:
         size = rel["size"]
-        remote = Remote(rel["url"])
+        remote = Remote(rel["url"], token())
         state = DeltaState(appdir)
         part = Partial(final, rel)
         if part.note:

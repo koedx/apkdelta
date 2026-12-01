@@ -83,6 +83,8 @@ class Hub:
         self.cut_after = None      # total asset bytes to serve before every connection is dropped
         self.served = 0
         self.api_hits = 0
+        self.token = None          # set: the repo is private and the API wants this token
+        self.auth_seen = []        # (path, Authorization) for every request that carried one
         hub = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -99,8 +101,19 @@ class Hub:
 
             def do_GET(self):
                 p = self.path.split("?")[0]
+                auth = self.headers.get("Authorization")
+                if auth:
+                    hub.auth_seen.append((p, auth))
+                authorized = hub.token is None or auth == f"Bearer {hub.token}"
+                if p.startswith("/repos/") and "/releases/assets/" in p:
+                    # Private asset: the API redirects to a signed URL when asked for bytes.
+                    if not authorized or self.headers.get("Accept") != "application/octet-stream":
+                        return self.send(404, b"{}")
+                    return self.send(302, b"", [("Location", "/signed/" + p.split("/releases/assets/", 1)[1])])
                 if p.startswith("/repos/"):
                     hub.api_hits += 1
+                    if not authorized:
+                        return self.send(404, b"{}")
                     if p.endswith("/releases"):
                         return self.send(200, json.dumps(hub.releases).encode())
                     tag = p.rsplit("/", 1)[1].replace("%2F", "/")
@@ -110,6 +123,8 @@ class Hub:
                     return self.send(404, b"{}")
                 if p.startswith("/dl/"):
                     return self.send(302, b"", [("Location", "/signed/" + p[4:])])
+                if auth:   # signed storage URLs reject a second credential
+                    return self.send(400, b"")
                 data = hub.files[p[len("/signed/"):]]
                 a, b = self.headers["Range"].split("=")[1].split("-")
                 a, b = int(a), min(int(b), len(data) - 1)
@@ -138,6 +153,7 @@ class Hub:
         self.releases.append(dict(
             tag_name=tag, draft=draft, prerelease=prerelease, published_at=published,
             assets=[dict(name=name, size=len(data), browser_download_url=f"{self.url}/dl/{key}",
+                         url=f"{self.url}/repos/o/r/releases/assets/{key}",
                          digest="sha256:" + hashlib.sha256(data).hexdigest() if digest else None)]))
 
 
@@ -186,18 +202,26 @@ class Base(unittest.TestCase):
                         FAKE_INSTALLED=j("v1.apk"))
         self.final = j("apks", "ex", "v2", "App-armv7.apk")
 
-    def config(self, latest="newest", asset="App-*.apk"):
+    def config(self, latest="newest", asset="App-*.apk", private=None):
         with open(os.path.join(self.apps, "ex.toml"), "w") as f:
             f.write(f'repo = "o/r"\nasset = "{asset}"\npackage = "{PKG}"\nlatest = "{latest}"\n')
+            if private is not None:
+                f.write(f"private = {'true' if private else 'false'}\n")
 
     def go(self, *args, answers="y\ny\n", env=None):
         out, err = io.StringIO(), io.StringIO()
         e = {**self.env, **(env or {})}
         argv = ["ex", *args, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
+        which = ad.shutil.which
+        no_gh = lambda name, *a, **k: None if name == "gh" else which(name, *a, **k)
         with mock.patch.dict(os.environ, e), mock.patch.object(sys, "stdin", io.StringIO(answers)), \
+                mock.patch.object(ad.shutil, "which", no_gh), \
                 mock.patch.object(ad.time, "sleep", lambda s: None), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             os.environ.pop("ANDROID_SERIAL", None)
+            for name in ad.TOKEN_ENV:
+                if name not in (env or {}):
+                    os.environ.pop(name, None)
             rc = ad.main(argv)
         self.out, self.log = out.getvalue(), err.getvalue()
         return rc
@@ -347,6 +371,55 @@ class Releases(Base):
         self.hub.releases[0]["assets"].append(dict(self.hub.releases[0]["assets"][0], name="other.apk"))
         self.assertEqual(self.go("v2"), 2)
         self.assertIn("matches several assets", self.log)
+
+
+class Private(Base):
+    def setUp(self):
+        super().setUp()
+        self.hub.token = "tok123"
+        self.config(private=True)
+
+    def test_delta_update_with_token(self):
+        self.ok("v2", env={"GH_TOKEN": "tok123"})
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertEqual(len(self.installs()), 1)
+        self.assertNotIn("tok123", self.log)
+        self.assertTrue(self.hub.auth_seen)
+        self.assertFalse([p for p, _ in self.hub.auth_seen if not p.startswith("/repos/")],
+                         "the token must not reach the download host")
+
+    def test_latest_with_token(self):
+        self.ok("--dry-run", env={"APKDELTA_TOKEN": "tok123"})
+        self.assertIn("  v2: App-armv7.apk", self.log)
+        self.assertIn("token: from $APKDELTA_TOKEN", self.log)
+
+    def test_no_token_is_a_preflight_error(self):
+        self.assertEqual(self.go("--dry-run"), 2)
+        self.assertIn("no GitHub token was found", self.log)
+
+    def test_wrong_token(self):
+        self.assertEqual(self.go("--dry-run", env={"GH_TOKEN": "nope"}), 3)
+        self.assertIn("can't read this repo", self.log)
+        self.assertNotIn("nope", self.log)
+
+    def test_cached_tag_needs_no_token(self):
+        self.ok("v2", "--no-install", env={"GH_TOKEN": "tok123"})
+        self.hub.auth_seen.clear()
+        self.ok("v2")
+        self.assertIn("no network needed", self.log)
+        self.assertEqual(self.hub.auth_seen, [])
+
+    def test_public_repo_never_sends_a_token(self):
+        self.hub.token = None
+        self.config(private=False)
+        self.ok("v2", env={"GH_TOKEN": "tok123"})
+        self.assertEqual(self.hub.auth_seen, [])
+
+    def test_private_must_be_boolean(self):
+        self.config()
+        with open(os.path.join(self.apps, "ex.toml"), "a") as f:
+            f.write('private = "yes"\n')
+        self.assertEqual(self.go("--dry-run"), 2)
 
 
 class Resume(Base):

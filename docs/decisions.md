@@ -34,3 +34,8 @@ Supersedes: filen_delta's device preference and its fallback to a full plan on p
 What: v0.1.0-port is fast-forwarded into main after tablet tests 1-5. Test 4 passed in two parts: a real interrupt and resume, then completion and verification from a partial cut from a verified APK. First install and pruning stay UNVERIFIED.
 Why: The user approved merging once the resume check passed.
 Supersedes: nothing.
+
+## 2026-12-01T23:20Z — Private repos through a GitHub token (0.2.0)
+What: `private = true` in an app config makes apkdelta read releases with a token from APKDELTA_TOKEN, GH_TOKEN, GITHUB_TOKEN or `gh auth token`, and download through the API asset URL. The token is sent only to the API host, looked up only when the network is needed, and never logged. First user: koedx/tbdm (apps/tbdm.toml).
+Why: The user chose private-repo support over making tbdm public (2026-12-01).
+Supersedes: "Private repos" under Not in v1.

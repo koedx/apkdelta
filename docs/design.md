@@ -8,12 +8,19 @@
 ## App config
 | Key | Meaning |
 |---|---|
-| repo | `owner/name` of a public GitHub repo |
+| repo | `owner/name` of a GitHub repo |
 | asset | Asset file name or glob; it must match at most one asset per release |
 | package | Android package id |
 | latest | `newest` (default): newest published, non-draft, non-prerelease. `run-number`: highest `-runN` tag suffix among non-draft releases, prereleases included |
+| private | `true` for a private repo (default `false`); see Private repos |
 
 "Latest" looks at the 30 most recent releases. A release whose matching asset lacks a SHA-256 digest is skipped with a warning; asking for such a tag by name is refused.
+
+## Private repos
+- Token, looked up only when the run needs the network: `APKDELTA_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`, else `gh auth token`. None found is a preflight error (exit 2). The log names the source, never the token.
+- The token goes only to the API: release metadata, and the API asset URL (`Accept: application/octet-stream`), which redirects to a short-lived signed URL. That signed URL and every byte range are fetched without the token. An expired signed URL fails a range, and the retry resolves a new one.
+- Public repos never get a token, even when one is set.
+- A token needs read access to the repo's contents (a fine-grained token with Contents: read on that repo is enough).
 
 ## Usage
 `apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
@@ -49,4 +56,4 @@ A seed read failure mid-assembly, or a failed verification of a file containing 
 Read from the APK Signing Block (v2, v3, v3.1), else from the v1 META-INF signature file, fetched by range before any download. It is what the APK declares: apkdelta does not verify the signature (Android does at install). After a first-install download the certificate is read again from the verified file and must match the one shown.
 
 ## Not in v1
-Private repos, split APKs, zip64 delta, GitHub Actions artifacts.
+Split APKs, zip64 delta, GitHub Actions artifacts.

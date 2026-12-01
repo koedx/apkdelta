@@ -24,6 +24,9 @@ apkdelta filen apk-7153fce-run6   # a given tag; works offline if cached
 
 Options: `--full`, `--delta`, `--no-install`, `--serial S`. Add an app by writing `apps/<app>.toml`.
 
+Private repos (`private = true`, e.g. `tbdm`) need a GitHub token: `gh auth login` once (`pkg install gh`),
+or `set -gx GH_TOKEN …` with a token that can read the repo.
+
 Behavior: [docs/design.md](docs/design.md). What is untested: [docs/status.md](docs/status.md).
 
 ## Test

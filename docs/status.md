@@ -1,4 +1,4 @@
-# Status — 2026-12-01T09:55Z
+# Status — 2026-12-01T10:12Z
 
 ## UNVERIFIED claims
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
@@ -14,6 +14,7 @@
 | 3 cached install, no download | pass | 2026-12-01T09:40Z |
 | 4 full download, interrupt, rerun | partial: interrupted at 8.4 MB, rerun resumed from byte 8388608, then stopped on purpose | not recorded |
 | 5 seed failure fallback (`--no-install`) | pass: warning, failure recorded in state.json, full download started from byte 0; stopped at 12.6 MB | 2026-12-01T09:49Z |
+| extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
 

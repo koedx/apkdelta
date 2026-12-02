@@ -124,13 +124,11 @@ def load_config(apps_dir, app):
             cfg = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         raise Fail(f"{path}: {e}", 2)
-    unknown = set(cfg) - {"repo", "asset", "package", "latest", "private", "cache"}
+    unknown = set(cfg) - {"repo", "asset", "package", "latest", "private"}
     if unknown:
         raise Fail(f"{path}: unknown key(s) {sorted(unknown)}", 2)
     cfg.setdefault("latest", "newest")
     cfg.setdefault("private", False)
-    if "cache" in cfg and not (isinstance(cfg["cache"], str) and cfg["cache"].strip()):
-        raise Fail(f"{path}: key 'cache' must be a directory path", 2)
     if not isinstance(cfg["private"], bool):
         raise Fail(f"{path}: key 'private' must be true or false", 2)
     rules = {
@@ -143,19 +141,6 @@ def load_config(apps_dir, app):
         if not isinstance(cfg.get(key), str) or not re.fullmatch(rx, cfg[key]):
             raise Fail(f"{path}: key '{key}' is missing or invalid (must match {rx})", 2)
     return cfg
-
-
-DEFAULT_CACHE = "~/dev/apkdelta/apks"
-
-
-def cache_dir(root, cfg, app):
-    """The app's cache directory: <root>/<app> when a root is given (--dir or APKDELTA_APKS), else the
-    app config's `cache` (e.g. ~/dev/tbdm/apk, the project's own folder), else ~/dev/apkdelta/apks/<app>."""
-    if root:
-        return os.path.join(os.path.abspath(os.path.expanduser(root)), app)
-    if cfg.get("cache"):
-        return os.path.abspath(os.path.expanduser(cfg["cache"]))
-    return os.path.join(os.path.expanduser(DEFAULT_CACHE), app)
 
 
 def list_apps(apps_dir):
@@ -979,8 +964,8 @@ def parse_args(argv):
     how.add_argument("--delta", action="store_true", help="try delta again after a recorded failure")
     ap.add_argument("--no-install", action="store_true", help="download and verify only")
     ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
-    ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or None,
-                    help=f"cache root for every app (default: the app's `cache` key, else {DEFAULT_CACHE})")
+    ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"),
+                    help="cache root (default: %(default)s)")
     ap.add_argument("--apps", default=os.environ.get("APKDELTA_APPS") or os.path.join(here, "apps"),
                     help="config directory (default: %(default)s)")
     ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
@@ -997,7 +982,7 @@ def run(argv=None):
         return 2
     cfg = load_config(a.apps, a.app)
     pkg = cfg["package"]
-    appdir = cache_dir(a.dir, cfg, a.app)
+    appdir = os.path.join(os.path.abspath(a.dir), a.app)
     log(f"  app {a.app}: {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
     log(f"  cache {appdir}")
 

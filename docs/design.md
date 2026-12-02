@@ -13,7 +13,6 @@
 | package | Android package id |
 | latest | `newest` (default): newest published, non-draft, non-prerelease. `run-number`: highest `-runN` tag suffix among non-draft releases, prereleases included |
 | private | `true` for a private repo (default `false`); see Private repos |
-| cache | Optional cache directory for this app, e.g. `~/dev/tbdm/apk` (the project's own folder). Default `~/dev/apkdelta/apks/<app>` |
 
 "Latest" looks at the 30 most recent releases. A release whose matching asset lacks a SHA-256 digest is skipped with a warning; asking for such a tag by name is refused.
 
@@ -27,7 +26,7 @@
 `apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
 
 ## Cache
-`<cache>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`). `<cache>` is the app config's `cache` (keeping a project's APKs in its `~/dev/<project>/` folder), else `~/dev/apkdelta/apks/<app>`. `--dir` or `APKDELTA_APKS` sets a root for every app instead (`<root>/<app>`). Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
+`~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`); `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
 
 ## Flow
 1. Release: cache first when a tag is given; otherwise REST metadata, then cache.

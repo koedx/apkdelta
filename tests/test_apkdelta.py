@@ -373,14 +373,6 @@ class Releases(Base):
         self.assertIn("matches several assets", self.log)
 
 
-class CacheDir(unittest.TestCase):
-    def test_precedence(self):
-        home = os.path.expanduser("~")
-        self.assertEqual(ad.cache_dir("/r", {"cache": "~/dev/x/apk"}, "x"), "/r/x")
-        self.assertEqual(ad.cache_dir(None, {"cache": "~/dev/x/apk"}, "x"), os.path.join(home, "dev/x/apk"))
-        self.assertEqual(ad.cache_dir(None, {}, "x"), os.path.join(home, "dev/apkdelta/apks/x"))
-
-
 class Private(Base):
     def setUp(self):
         super().setUp()
@@ -422,19 +414,6 @@ class Private(Base):
         self.config(private=False)
         self.ok("v2", env={"GH_TOKEN": "tok123"})
         self.assertEqual(self.hub.auth_seen, [])
-
-    def test_app_cache_key_is_used_without_dir(self):
-        target = os.path.join(self.tmp, "proj", "apk")
-        with open(os.path.join(self.apps, "ex.toml"), "a") as f:
-            f.write(f'cache = "{target}"\n')
-        argv = ["ex", "v2", "--no-install", "--apps", self.apps, "--api", self.hub.url]
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {**self.env, "GH_TOKEN": "tok123"}), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                mock.patch.object(sys, "stdin", io.StringIO("y\n")):
-            os.environ.pop("APKDELTA_APKS", None)
-            self.assertEqual(ad.main(argv), 0, err.getvalue())
-        self.assertEqual(self.read(os.path.join(target, "v2", "App-armv7.apk")), self.v2)
 
     def test_private_must_be_boolean(self):
         self.config()

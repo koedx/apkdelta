@@ -44,3 +44,8 @@ Supersedes: "Private repos" under Not in v1.
 What: An app config may set `cache`, the app's cache directory (tbdm: `~/dev/tbdm/apk`). `--dir` / `APKDELTA_APKS` still set one root for all apps and win when given; otherwise the default stays `~/dev/apkdelta/apks/<app>`.
 Why: The user keeps each project's non-git files, APKs included, in `~/dev/<project>/`.
 Supersedes: the single cache root in "Cache is apks/<app>/<tag>/<asset>".
+
+## 2026-12-02T09:20Z — One central APK cache
+What: Every app's APKs live in `~/dev/apkdelta/apks/<app>`; the per-app `cache` key is removed and tbdm uses the central cache.
+Why: User chose central (2026-12-02): the cache is re-downloadable and holds apkdelta's own partials, digests and failure records, so one tool owns, prunes and space-checks it in one place.
+Supersedes: Per-app cache directory (2026-12-01T22:58Z).

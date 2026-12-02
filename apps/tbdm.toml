@@ -5,4 +5,3 @@ asset = "tbdm-*.apk"
 package = "app.softfog.tbdm"
 latest = "run-number"
 private = true
-cache = "~/dev/tbdm/apk"   # the project folder (tbdm spec 11-build-signing.md)

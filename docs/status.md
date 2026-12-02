@@ -18,7 +18,7 @@
 | 8 pruning: after that install, one `[y/N]` removed the older run 6 files and its empty directory | pass | 2026-12-02T09:26Z |
 | 6 install counter (0.2.1): cached run 8 reinstalled; live ticking seen by the user; adb install took 0:24 | pass | 2026-12-02T09:44Z |
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
-| 6 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
+| 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
 

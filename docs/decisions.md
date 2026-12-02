@@ -59,3 +59,8 @@ Supersedes: nothing.
 What: install-counter is fast-forwarded into main after the tablet test (cached run 8 reinstall, live counter seen, install 0:24).
 Why: The user confirmed the counter ticked live and approved the merge.
 Supersedes: nothing.
+
+## 2026-12-02T09:58Z — First install and pruning verified on the tablet
+What: Both are moved out of UNVERIFIED into the verified table (tests 7 and 8, from the 2026-12-02T09:26Z run8 reinstall).
+Why: The user's tablet output showed the first-install path, the certificate display and the pruning prompt working against the real adb.
+Supersedes: nothing.

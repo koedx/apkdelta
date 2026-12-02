@@ -1,9 +1,8 @@
-# Status — 2026-12-02T09:49Z
+# Status — 2026-12-02T09:58Z
 
 ## UNVERIFIED claims
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - Private repos (0.2.0): GitHub's real API asset URL redirects to a signed URL that serves single Range requests with 206, and private release assets carry a `digest`. Tested only against the mock in tests/.
-- On the tablet: first install (including the fake adb's "not installed" answers), pruning.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
 
@@ -16,6 +15,8 @@
 | 4a full download, interrupt, rerun | pass for interrupt and resume: interrupted at 8.4 MB, rerun resumed from byte 8388608, then stopped on purpose | not recorded |
 | 4b resumed full download to completion | pass: a verified APK cut to a 146000000-byte partial (hand-written record, `seed: false`), `--full --no-install` fetched 8.3 MB and verify passed | 2026-12-01T10:15Z |
 | 5 seed failure fallback (`--no-install`) | pass: warning, failure recorded in state.json, full download started from byte 0; stopped at 12.6 MB | 2026-12-01T09:49Z |
+| 7 first install: `adb uninstall io.filen.app`, then `apkdelta filen apk-7153fce-run8` from the cache; "not installed (first install)", certificate shown (8E:D4:E4:B3...D6:81:D3) and the install succeeded | pass | 2026-12-02T09:26Z |
+| 8 pruning: after that install, one `[y/N]` removed the older run 6 files and its empty directory | pass | 2026-12-02T09:26Z |
 | 6 install counter (0.2.1): cached run 8 reinstalled; live ticking seen by the user; adb install took 0:24 | pass | 2026-12-02T09:44Z |
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 

@@ -1,7 +1,7 @@
-# Status — 2026-12-02T09:37Z
+# Status — 2026-12-02T09:49Z
 
 ## UNVERIFIED claims
-- 0.2.1 install counter: checked with the fake adb and a pseudo-terminal only, not on the tablet. Where the long wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
+- Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - Private repos (0.2.0): GitHub's real API asset URL redirects to a signed URL that serves single Range requests with 206, and private release assets carry a `digest`. Tested only against the mock in tests/.
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
@@ -16,6 +16,7 @@
 | 4a full download, interrupt, rerun | pass for interrupt and resume: interrupted at 8.4 MB, rerun resumed from byte 8388608, then stopped on purpose | not recorded |
 | 4b resumed full download to completion | pass: a verified APK cut to a 146000000-byte partial (hand-written record, `seed: false`), `--full --no-install` fetched 8.3 MB and verify passed | 2026-12-01T10:15Z |
 | 5 seed failure fallback (`--no-install`) | pass: warning, failure recorded in state.json, full download started from byte 0; stopped at 12.6 MB | 2026-12-01T09:49Z |
+| 6 install counter (0.2.1): cached run 8 reinstalled; live ticking seen by the user; adb install took 0:24 | pass | 2026-12-02T09:44Z |
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.

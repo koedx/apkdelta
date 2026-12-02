@@ -54,3 +54,8 @@ Supersedes: Per-app cache directory (2026-12-01T22:58Z).
 What: The install step runs adb as a child process and shows a live elapsed counter (one redrawn line per second on a terminal, a plain line every 10 s otherwise). adb's own output is held and printed after it ends, followed by the total time.
 Why: `adb install` prints nothing between "Performing Streamed Install" and "Success", so a long wait looked like a hang. The user chose the counter (2026-12-02) over piping the APK into `pm install` for a byte bar.
 Supersedes: nothing.
+
+## 2026-12-02T09:49Z — Merge 0.2.1 into main
+What: install-counter is fast-forwarded into main after the tablet test (cached run 8 reinstall, live counter seen, install 0:24).
+Why: The user confirmed the counter ticked live and approved the merge.
+Supersedes: nothing.

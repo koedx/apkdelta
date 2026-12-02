@@ -1,6 +1,6 @@
 # apkdelta — spec index
 
-Version: spec 2 · 2026-12-02T09:37Z · apkdelta 0.2.1 (2026-12-02)
+Version: spec 3 · 2026-12-02T09:49Z · apkdelta 0.2.1 (2026-12-02)
 
 Read first each session: this file, then status.md.
 

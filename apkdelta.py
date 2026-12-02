@@ -17,8 +17,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.2.0"
-REVISION_DATE = "2026-12-01"
+APP_VERSION = "0.2.1"
+REVISION_DATE = "2026-12-02"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 CHUNK = 1 << 20
@@ -895,6 +895,48 @@ def transfer(rel, final, part, segs, seed, remote, state):
 
 # ---------------------------------------------------------------- install and prune
 
+TICK = 1.0          # seconds between redraws of the live counter (terminal)
+QUIET_EVERY = 10.0  # seconds between plain lines when stderr is not a terminal
+
+
+def clock(seconds):
+    m, s = divmod(int(seconds), 60)
+    return f"{m}:{s:02d}"
+
+
+def run_with_counter(cmd):
+    """Run adb install and show that it is alive: adb prints nothing between its first line and 'Success'
+    (the wait is Android verifying the signature and optimizing dex code after the last byte is sent).
+    Terminal: one line redrawn every TICK seconds. Otherwise: a plain line every QUIET_EVERY seconds.
+    adb's own output (small) is held and printed afterwards so it never tangles with the counter."""
+    tty = sys.stderr.isatty()
+    start = time.monotonic()
+    shown = 0.0
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        while True:
+            try:
+                out, _ = p.communicate(timeout=TICK if tty else min(TICK, QUIET_EVERY))
+                break
+            except subprocess.TimeoutExpired:
+                now = time.monotonic() - start
+                if tty:
+                    print(f"\r\033[K  installing... {clock(now)} elapsed (adb still running)", end="", file=sys.stderr, flush=True)
+                elif now - shown >= QUIET_EVERY:
+                    shown = now
+                    log(f"  installing... {clock(now)} elapsed (adb still running)")
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            p.wait()
+    if tty:
+        print("\r\033[K", end="", file=sys.stderr, flush=True)
+    for line in out.decode(errors="replace").splitlines():
+        log(f"  {clean(line)}")
+    log(f"  adb install finished in {clock(time.monotonic() - start)} (exit {p.returncode})")
+    return p.returncode
+
+
 def install(a, pkg, apk):
     banner("Install")
     try:
@@ -903,7 +945,7 @@ def install(a, pkg, apk):
         raise Fail(f"{e}; APK kept at {apk}", 1)
     cmd = adb.base() + ["install", "-r", apk]
     log(f"  running: {shlex.join(cmd)}")
-    rc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=2).returncode   # our stdout is only the APK path
+    rc = run_with_counter(cmd)
     if rc != 0:
         raise Fail(f"adb install failed (exit {rc}); APK kept at {apk}", 1)
     banner("Installed package")

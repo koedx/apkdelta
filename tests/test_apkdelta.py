@@ -45,6 +45,7 @@ elif verb == "exec-out":
     sys.stdout.buffer.write(data)
 elif verb == "install":
     with open(env["FAKE_LOG"], "a") as f: f.write(" ".join([serial, *rest]) + "\n")
+    if env.get("FAKE_INSTALL_SLEEP"): __import__("time").sleep(float(env["FAKE_INSTALL_SLEEP"]))
     if env.get("FAKE_INSTALL_FAIL"): sys.exit(1)
     print("Success")
 '''
@@ -306,6 +307,19 @@ class Flows(Base):
     def test_install_failure_keeps_apk(self):
         self.assertEqual(self.go(env={"FAKE_INSTALL_FAIL": "1"}), 1)
         self.assertEqual(self.read(self.final), self.v2)
+
+    def test_slow_install_shows_elapsed_lines(self):
+        with mock.patch.object(ad, "TICK", 0.1), mock.patch.object(ad, "QUIET_EVERY", 0.3):
+            self.ok(env={"FAKE_INSTALL_SLEEP": "1.0"})
+        self.assertGreaterEqual(self.log.count("installing... 0:00 elapsed"), 2, self.log)
+        self.assertIn("adb install finished in 0:01 (exit 0)", self.log)
+        self.assertIn("  Success", self.log)
+        self.assertEqual(len(self.installs()), 1)
+
+    def test_fast_install_prints_no_counter(self):
+        self.ok()
+        self.assertNotIn("elapsed", self.log)
+        self.assertIn("adb install finished in 0:0", self.log)
 
     def test_no_adb_downloads_full_and_keeps_apk(self):
         self.assertEqual(self.go(env={"FAKE_DEVICES": ""}), 1, self.log)

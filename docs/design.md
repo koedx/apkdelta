@@ -33,7 +33,7 @@
 2. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device. With none online, `adb connect localhost:5555` is tried once.
 3. Plan: free space (bytes still to write + 64 MB), delta or full, bytes to fetch, fallback cost, target path. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed.
 4. One `[y/N]` covers download and install (download only with `--no-install`; install only for a cached APK). `--dry-run` stops before it and writes nothing.
-5. Transfer, verify, `adb install -r` (streamed), show path, versionName, primaryCpuAbi, lastUpdateTime.
+5. Transfer, verify, `adb install -r` (streamed) with a live elapsed counter (a terminal redraws one line every second; otherwise a plain line every 10 s; adb's own output is shown after it ends, with the total time), show path, versionName, primaryCpuAbi, lastUpdateTime.
 6. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
 
 ## Delta

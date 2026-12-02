@@ -1,6 +1,7 @@
-# Status — 2026-12-01T23:20Z
+# Status — 2026-12-02T09:37Z
 
 ## UNVERIFIED claims
+- 0.2.1 install counter: checked with the fake adb and a pseudo-terminal only, not on the tablet. Where the long wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - Private repos (0.2.0): GitHub's real API asset URL redirects to a signed URL that serves single Range requests with 206, and private release assets carry a `digest`. Tested only against the mock in tests/.
 - On the tablet: first install (including the fake adb's "not installed" answers), pruning.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.

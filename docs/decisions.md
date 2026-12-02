@@ -49,3 +49,8 @@ Supersedes: the single cache root in "Cache is apks/<app>/<tag>/<asset>".
 What: Every app's APKs live in `~/dev/apkdelta/apks/<app>`; the per-app `cache` key is removed and tbdm uses the central cache.
 Why: User chose central (2026-12-02): the cache is re-downloadable and holds apkdelta's own partials, digests and failure records, so one tool owns, prunes and space-checks it in one place.
 Supersedes: Per-app cache directory (2026-12-01T22:58Z).
+
+## 2026-12-02T09:37Z — Elapsed counter during `adb install` (0.2.1)
+What: The install step runs adb as a child process and shows a live elapsed counter (one redrawn line per second on a terminal, a plain line every 10 s otherwise). adb's own output is held and printed after it ends, followed by the total time.
+Why: `adb install` prints nothing between "Performing Streamed Install" and "Success", so a long wait looked like a hang. The user chose the counter (2026-12-02) over piping the APK into `pm install` for a byte bar.
+Supersedes: nothing.

@@ -1,0 +1,7 @@
+# amvc development builds (private repo: needs a GitHub token, see docs/design.md "Private repos").
+# Every push to main publishes a pre-release tagged dev-<sha>-run<N>; CI keeps the newest 5.
+repo = "koedx/amvc"
+asset = "amvc-*-armeabi-v7a.apk"
+package = "app.softfog.amvc"
+latest = "run-number"
+private = true

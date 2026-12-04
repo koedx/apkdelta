@@ -64,3 +64,8 @@ Supersedes: nothing.
 What: Both are moved out of UNVERIFIED into the verified table (tests 7 and 8, from the 2026-12-02T09:26Z run8 reinstall).
 Why: The user's tablet output showed the first-install path, the certificate display and the pruning prompt working against the real adb.
 Supersedes: nothing.
+
+## 2026-12-04T07:35Z — tbdm is public, no token for it
+What: apps/tbdm.toml no longer sets `private = true`: koedx/tbdm is public (tbdm D-042). Private-repo support stays for other apps.
+Why: The user made tbdm public so tbdm's in-app updater needs no token.
+Supersedes: tbdm as the private-repo example in "Private repos through a GitHub token (0.2.0)".

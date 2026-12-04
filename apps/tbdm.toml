@@ -1,7 +1,6 @@
-# TBxDM development builds (private repo: needs a GitHub token, see docs/design.md "Private repos").
+# TBxDM development builds (public repo since 2026-12-04: no token needed).
 # Every push to main publishes a pre-release tagged dev-<sha>-run<N>.
 repo = "koedx/tbdm"
 asset = "tbdm-*.apk"
 package = "app.softfog.tbdm"
 latest = "run-number"
-private = true

@@ -69,3 +69,9 @@ Supersedes: nothing.
 What: apps/tbdm.toml no longer sets `private = true`: koedx/tbdm is public (tbdm D-042). Private-repo support stays for other apps.
 Why: The user made tbdm public so tbdm's in-app updater needs no token.
 Supersedes: tbdm as the private-repo example in "Private repos through a GitHub token (0.2.0)".
+
+## 2026-12-06T06:29Z — amvc is public; release conventions written down
+What: apps/amvc.toml no longer sets `private = true`: koedx/amvc is public (amvc D-064). design.md gains "Release conventions": dev pre-releases, stable `vX.Y.Z` releases that promote the tested dev build's APKs, the version bump after a stable tag (enforced by app CI), digests, and the order the in-app updater uses. apkdelta's own behaviour is unchanged.
+Why: The user decided (2026-12-06, softfog D-003) that shipped apps update from stable releases by default with a hidden dev channel, and that release rules live in apkdelta's docs for softfog and the apps to link.
+Supersedes: amvc as a private repo (D-062 in amvc; the private setup of 2026-12-04 here).
+

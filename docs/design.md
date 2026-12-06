@@ -22,6 +22,14 @@
 - Public repos never get a token, even when one is set.
 - A token needs read access to the repo's contents (a fine-grained token with Contents: read on that repo is enough).
 
+## Release conventions
+Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/02-updates.md`); each app's CI follows them.
+- Dev builds: every push to `main` publishes a pre-release tagged `dev-<sha7>-run<N>` (N the workflow run number) with versioned APK names (`<app>-<version>-<sha7>[-<abi>].apk`); CI keeps the newest 5. apkdelta follows them with `latest = "run-number"`.
+- Stable releases: a normal release (not a pre-release) tagged `vX.Y.Z`, the default channel of the in-app updater. The tag's workflow promotes the dev build of the same commit: it copies that pre-release's APKs unchanged into the stable release, so the stable APK is the exact file that was tested. Only if that pre-release was already pruned does it build the tag.
+- The version in the tag must equal the app's APP_VERSION at that commit. The first commit after a stable tag bumps APP_VERSION; CI refuses a dev build whose version already has a stable release. So dev builds of version X always come before stable X.
+- Every APK asset has GitHub's SHA-256 digest; releases without one are skipped by both tools.
+- Order used by the in-app updater: version, then stable above dev builds of the same version, then run number. apkdelta's `run-number` rule sorts a `v*` release (no `-runN` suffix) below every dev build, which is right for a developer's tool that follows dev builds.
+
 ## Usage
 `apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
 

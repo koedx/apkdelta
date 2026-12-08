@@ -1,4 +1,4 @@
-# Status — 2026-12-08T10:05Z
+# Status — 2026-12-08T10:14Z
 
 ## UNVERIFIED claims
 - `apkdelta --check` (0.5.0) on the tablet (local tests only): `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb), the `dumpsys package | grep` versionName/versionCode parse on Android 10, and the fenix-nightly patch check against koedx/apkdelta-patches (repo not created yet: until then that app's check fails with a GitHub 404 and the exit code is 3).
@@ -11,6 +11,7 @@
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
+- Patch-format study (below): sizes come from two Firefox Nightly pairs only; apply time and RAM on the tablet for a plain-Python bsdiff applier and for an armv7 Zucchini build are not measured.
 
 ## Verified on the tablet
 | Test | Result | Time |
@@ -30,6 +31,22 @@
 | 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
+
+## Patch-format study (Claude workspace, Linux x86-64, 2026-12-08T10:14Z)
+Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T09:52:26Z (12 h); libxul.so also 2026-12-04T21:59:48Z → 2026-12-07T09:52:26Z (2.5 days). Every patch below rebuilt its target byte-exactly. Sizes in MiB.
+
+| | zstd (apkpatch today, --ultra -22) | bsdiff + xz -9e streams | Zucchini + xz -9e |
+|---|---|---|---|
+| libxul.so, 12 h | 15.09 | 8.82 (bz2 as stock: 10.99) | 7.70 |
+| libxul.so, 2.5 days | 15.22 | 8.91 | 7.76 |
+| classes*.dex (3) | 6.24 | 4.21 | 4.49 as vendored; 2.87 with DEX support |
+| changed entries ≥ 1 MiB | 23.32 | 14.49 | ≈ 11.91 with DEX support |
+| whole .apkpatch | 23.81 (24,965,120 B) | ≈ 14.98 | ≈ 12.40 with DEX support |
+
+- xz -9e over the shipped zstd parts: 23.55 → 23.54 (no gain). zstd's own hint `--single-thread --zstd=targetLength=4096,chainLog=30`: libxul 15.09 → 14.49. omni.ja stays ≈ 1.0 with every tool.
+- Zucchini is Mozilla's vendored copy (Chromium b6d2f6e, 2023-08-01) built with plain clang++ from 78 files. It found 0% of libxul.so until a one-line fix: lld's `.relro_padding` (SHT_NOBITS) section was given a file range, which breaks Zucchini's offset↔address map; NOBITS sections now get none. Chromium main (dac0033, 2026-12-08) has the same code. Mozilla disables DEX; adding Chromium's disassembler_dex.cc of the same revision re-enables it (79 files).
+- Costs: bsdiff on libxul 85-148 s. Zucchini gen libxul 246-279 s, 1.97 GB RSS; apply 3.6 s, 323 MB RSS; DEX gen 42-68 s, ≤ 210 MB.
+- Termux (arm, checked 2026-12-08): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-08
 - Firefox Nightly 164.0a1 (2026-12-06T21:27:59Z build) rebuilt from raw entries with stock zlib: SHA-256 identical (3866cf2f...0a0c); 4,073 entries, 0 literals, 489 KB metadata.
@@ -64,3 +81,5 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 3. DONE (local tests; tablet run is test 7): `apkdelta --check [app ...]` in apkdelta 0.5.0 (2026-12-08T10:05Z, decisions.md).
 4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by apkpatch).
 5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; link `apkpatch.fish`; apply the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted) with `--repo koedx/apkdelta-patches`; verify the first CI patch; run a real delta with the dd seed reader; tablet test 7 (`--check`); then merge `patches` into `main` and record the tablet tests above.
+6. apkpatch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier; tests in the workspace, then apply time and RAM on the tablet. — Sonnet
+7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus

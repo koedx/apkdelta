@@ -75,3 +75,17 @@ What: apps/amvc.toml no longer sets `private = true`: koedx/amvc is public (amvc
 Why: The user decided (2026-12-06, softfog D-003) that shipped apps update from stable releases by default with a hidden dev channel, and that release rules live in apkdelta's docs for softfog and the apps to link.
 Supersedes: amvc as a private repo (D-062 in amvc; the private setup of 2026-12-04 here).
 
+## 2026-12-08T06:20Z — Binary patches for apps that ranges cannot help (apkpatch 0.2.0, patchgen)
+What: New `apkpatch.py` and `patchgen/` (recipe, generator, Firefox Nightly CI driver, reusable workflow). Patches rebuild the target byte-exactly from the installed app's entries with zstd deltas and stock-zlib recompression; a separate repo, koedx/apkdelta-patches, stages one patch from the anchored build to the newest Nightly, daily at 06:17 UTC.
+Why: Range deltas fetched 83-99% of Firefox Nightly (every large entry changes per build). A content-level patch was 62.0 MB against 136.8 MB for 161.0a1 (Play install) to 164.0a1, and 32.9 MB for a 36 h archive-to-archive gap at zstd -19. The user chose a separate repo, an anchor in a repo variable (no audit trail needed), and one rolling patch anchored to the installed build rather than a ladder of back-builds.
+Supersedes: nothing.
+
+## 2026-12-08T06:20Z — Bandwidth line (apkdelta 0.3.0)
+What: Plans and final summaries print the bytes used against the full APK size and the saving (design.md "Bandwidth line").
+Why: The user asked that every tool flag the bandwidth saved.
+Supersedes: nothing.
+
+## 2026-12-08T06:20Z — Prefer single upstream APKs over Play/Aurora splits
+What: Apps are installed from the developer's own single APK (GitHub release asset, archive.mozilla.org) so the installed file is an exact seed; certificates are checked before switching source.
+Why: User preference (2026-12-07); a Play install forces AAB-based seeds and leaves Play-converted resources with no usable seed.
+Supersedes: nothing.

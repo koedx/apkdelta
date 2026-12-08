@@ -1,12 +1,12 @@
 # apkdelta — spec index
 
-Version: spec 5 · 2026-12-06T06:29Z · apkdelta 0.2.1 (2026-12-02)
+Version: spec 6 · 2026-12-08T06:20Z · apkdelta 0.3.0 (2026-12-08) · apkpatch 0.2.0 (2026-12-08)
 
 Read first each session: this file, then status.md.
 
 | File | Covers |
 |---|---|
-| design.md | Usage, config, release conventions, transfer, resume, install, pruning |
+| design.md | Usage, config, release conventions, transfer, resume, install, pruning, bandwidth line, patches (apkpatch) |
 | status.md | UNVERIFIED claims, tablet test plan, next steps |
 | decisions.md | Append-only decision log |
 

@@ -1,0 +1,44 @@
+# Reusable: stage one patch from the anchored Firefox Nightly build to the newest one, as a release of the
+# calling repo (koedx/apkdelta-patches). The caller passes the anchor (repo variable FENIX_NIGHTLY_ANCHOR)
+# and grants contents: write. See docs/design.md "Patches".
+name: fenix-nightly patch (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      anchor:
+        description: Anchor JSON (versionCode, sha256, size, url); empty skips
+        type: string
+        required: true
+      apkdelta_ref:
+        description: Ref of koedx/apkdelta whose patchgen/ to run
+        type: string
+        default: main
+      level:
+        description: zstd level arguments for the patch
+        type: string
+        default: --ultra -22
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: koedx/apkdelta
+          ref: ${{ inputs.apkdelta_ref }}
+          path: apkdelta
+      - name: Tools
+        run: |
+          command -v zstd || sudo apt-get install -y zstd
+          zstd --version
+          /usr/bin/python3 --version
+      - name: Patch
+        env:
+          ANCHOR: ${{ inputs.anchor }}
+          LEVEL: ${{ inputs.level }}
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I apkdelta/patchgen/fenix_nightly.py --anchor "$ANCHOR" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/work" --level "$LEVEL"

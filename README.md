@@ -27,6 +27,16 @@ Options: `--full`, `--delta`, `--no-install`, `--serial S`. Add an app by writin
 Private repos (`private = true`, e.g. `amvc`) need a GitHub token: `gh auth login` once (`pkg install gh`),
 or `set -gx GH_TOKEN …` with a token that can read the repo.
 
+## Patches (Firefox Nightly)
+
+For apps where range deltas save little, `apkpatch` applies a binary patch staged by CI in
+koedx/apkdelta-patches. Needs `zstd` and `gh` as well.
+
+```fish
+ln -sv ~/dev/apkdelta/repo/apkpatch.fish ~/.config/fish/functions/apkpatch.fish
+apkpatch --repo koedx/apkdelta-patches     # staged patch for the installed build: one prompt
+```
+
 Behavior: [docs/design.md](docs/design.md). What is untested: [docs/status.md](docs/status.md).
 
 ## Test

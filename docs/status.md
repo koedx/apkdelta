@@ -1,6 +1,9 @@
-# Status — 2026-12-02T11:05Z
+# Status — 2026-12-08T06:20Z
 
 ## UNVERIFIED claims
+- apkpatch on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
+- The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
+- `gh workflow enable` resetting the 60-day inactivity timer.
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
@@ -21,6 +24,12 @@
 | 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
+
+## Verified in the workspace (Linux, not the tablet), 2026-12-08
+- Firefox Nightly 164.0a1 (2026-12-06T21:27:59Z build) rebuilt from raw entries with stock zlib: SHA-256 identical (3866cf2f...0a0c); 4,073 entries, 0 literals, 489 KB metadata.
+- apkpatch from simulated Play splits of the 161.0a1 AAB (2016193655): 62.0 MB patch, byte-exact result in 10 s; zlib-ng refused at preflight.
+- CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
+- 39 local tests pass.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-11-29
 - 28 local tests pass (tests/).

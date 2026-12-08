@@ -17,8 +17,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.2.1"
-REVISION_DATE = "2026-12-02"
+APP_VERSION = "0.3.0"
+REVISION_DATE = "2026-12-08"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 CHUNK = 1 << 20
@@ -43,6 +43,14 @@ def warn(msg):
 
 def banner(title):
     log(colored(f"\n===== {title} =====", "1"))
+
+
+def savings(used, full):
+    """One line comparing network bytes with the full APK, e.g. for the plan and the final summary."""
+    saved = max(full - used, 0)
+    pct = 100.0 * saved / full if full else 0.0
+    return colored(f"{mb(used)} of a {mb(full)} full download: saves {mb(saved)} ({pct:.0f}%)",
+                   "32" if saved else "33")
 
 
 def confirm(question):
@@ -891,6 +899,7 @@ def transfer(rel, final, part, segs, seed, remote, state):
         state.clear()
     log(f"  OK: {final}")
     log(f"  network used: {mb(remote.bytes)} in {remote.requests} request(s) ({'delta' if used_delta else 'full'})")
+    log(f"  bandwidth : {savings(remote.bytes, size)}")
 
 
 # ---------------------------------------------------------------- install and prune
@@ -1154,6 +1163,7 @@ def run(argv=None):
             log("  mode      : delta")
             log(f"  from seed : {mb(copy)} in {sum(k == 'copy' for k, *_ in todo)} segment(s)")
             log(f"  download  : {mb(fetch)} in {sum(k == 'fetch' for k, *_ in todo)} range request(s)")
+            log(f"  bandwidth : {savings(fetch, size)}")
             log(f"  fallback  : full download of up to {mb(size)} if the delta fails")
         else:
             fetch = left

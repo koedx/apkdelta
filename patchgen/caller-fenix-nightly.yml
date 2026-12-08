@@ -1,0 +1,21 @@
+# Copy to koedx/apkdelta-patches as .github/workflows/fenix-nightly.yml.
+# Daily at 06:17 UTC, on demand, and whenever apkpatch moves the anchor (it runs this workflow).
+name: fenix-nightly
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fenix-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    uses: koedx/apkdelta/.github/workflows/fenix-nightly-patch.yml@main
+    with:
+      anchor: ${{ vars.FENIX_NIGHTLY_ANCHOR }}

@@ -4,6 +4,7 @@
 - `apkdelta.py`: the whole tool, Python 3.11+ standard library only. Logs go to stderr; stdout carries only the verified APK path. `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
 - `apkdelta.fish`: the `apkdelta` fish function; passes arguments through. `APKDELTA_HOME` overrides the clone path (default ~/dev/apkdelta/repo).
 - `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
+- `apkpatch.py` / `apkpatch.fish`: applies `.apkpatch` files (see Patches). `patchgen/`: makes them, plus the CI driver and reusable workflow.
 
 ## App config
 | Key | Meaning |
@@ -60,8 +61,21 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 ## Delta failure memory
 A seed read failure mid-assembly, or a failed verification of a file containing seed bytes, writes `<app>/state.json`; later runs for that app download in full. `--delta` tries delta again, and success removes the record. Network interruptions and planning problems are not recorded.
 
+## Bandwidth line
+Every plan and every finished transfer prints `bandwidth : <used> of a <full> full download: saves <saved> (<pct>%)`, green when something is saved. apkdelta counts the range bytes (the final line includes planning requests); apkpatch counts the patch file plus any entries fetched by range.
+
 ## Signing certificate
 Read from the APK Signing Block (v2, v3, v3.1), else from the v1 META-INF signature file, fetched by range before any download. It is what the APK declares: apkdelta does not verify the signature (Android does at install). After a first-install download the certificate is read again from the verified file and must match the one shown.
 
+## Patches (apkpatch)
+For apps whose changed entries are large compressed files (Firefox Nightly: `libxul.so` etc.), range deltas save little (83-99% still fetched), so a CI job publishes a binary patch instead.
+- Byte parity: a target APK is rebuilt from the raw content of every entry plus its zip metadata (headers, alignment, signing block, central directory, kept verbatim in the patch). Deflated entries are recompressed with stock zlib at the level recorded per entry (AGP packaging: 6 for `.so`/`.dex`, 9 for small files). zlib-ng and Chromium's zlib produce different bytes: both tools refuse a non-stock zlib (self-test vector), and each rebuilt entry is checked by SHA-256, size and CRC-32 of its compressed bytes.
+- Patch file (`.apkpatch`, tar): `manifest.json.xz` (target URL, size, SHA-256, certificate, per-entry plan), `meta.zst`, one zstd `--patch-from` delta per changed entry of 1 MiB or more, one delta over all smaller changed entries, and new entries with no seed compressed alone.
+- Seed: the installed app read over adb (all split APKs); an AAB stands in for an app installed from Google Play, whose splits Play generated from it. A seed entry whose SHA-256 differs is replaced by a Range fetch of that target entry from the target URL.
+- Anchor: the repo variable `<APP>_ANCHOR` (`FENIX_NIGHTLY_ANCHOR`) holds the installed build: versionCode, SHA-256, size, archive URL. One patch is staged, anchor → newest, as a release `<app>-<anchorVC>-to-<targetVC>` with `target-size:` / `target-sha256:` / `target-url:` lines in its notes; other releases of the series are deleted once it exists.
+- CI: `koedx/apkdelta-patches` runs `.github/workflows/fenix-nightly.yml` (copy of `patchgen/caller-fenix-nightly.yml`) daily at 06:17 UTC and on dispatch; it calls this repo's reusable `fenix-nightly-patch.yml`, which runs `patchgen/fenix_nightly.py` with system Python and zstd. Nothing is built when the anchor is the newest build or the release already exists.
+- Client: `apkpatch --repo koedx/apkdelta-patches` enables the workflow (scheduled workflows in public repos stop after 60 days without activity), finds the staged patch for the installed versionCode, downloads it resumably (release digest checked), rebuilds, verifies, installs, then asserts the install (one APK file, versionCode, `base.apk` SHA-256 = target) before setting the anchor with `gh variable set` and starting the workflow. `--set-anchor URL` anchors an installed archive build by hand. A local `.apkpatch` file works without `--repo`.
+- Disk and memory: the plan states the space needed (target + largest delta pair + small/new blobs + 64 MB margin); zstd needs about 240 MB RAM for `libxul.so`.
+
 ## Not in v1
-Split APKs, zip64 delta, GitHub Actions artifacts.
+Split APKs and zip64 for range deltas (apkpatch reads split APKs as a seed), GitHub Actions artifacts.

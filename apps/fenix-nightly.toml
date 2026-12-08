@@ -1,0 +1,5 @@
+# Firefox Nightly (archive.mozilla.org armeabi-v7a builds). Updated by apkpatch from binary patches that
+# CI stages in the patches repo as releases fenix-nightly-<fromVC>-to-<toVC>; apkdelta only checks it
+# (apkdelta --check). See docs/design.md "Patches" and "Check".
+patches = "koedx/apkdelta-patches"
+package = "org.mozilla.fenix"

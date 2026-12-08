@@ -33,10 +33,17 @@ apk, pkg = env.get("FAKE_INSTALLED", ""), "com.example.app"
 if verb == "shell":
     cmd = rest[0]
     if cmd.startswith("pm list packages"):
-        if apk: print("package:" + pkg)
+        asked = cmd.split()[-1]
+        if apk and asked in [pkg, *env.get("FAKE_EXTRA_PKGS", "").split(",")]: print("package:" + asked)
     elif cmd.startswith("pm path"): print("package:/data/app/x==/base.apk")
     elif cmd.startswith("stat"): print(os.path.getsize(apk))
-    elif cmd.startswith("dumpsys"): print("    versionName=1.0")
+    elif cmd.startswith("dumpsys"):
+        print("    versionCode=" + env.get("FAKE_VC", "7") + " minSdk=21 targetSdk=34")
+        print("    versionName=1.0")
+    elif cmd.startswith("sha256sum"):
+        if env.get("FAKE_NO_SHA256SUM"): sys.exit("/system/bin/sh: sha256sum: not found")
+        with open(env.get("FAKE_SHA_LOG", os.devnull), "a") as f: f.write("hashed\n")
+        print(__import__("hashlib").sha256(open(apk, "rb").read()).hexdigest() + "  /data/app/x==/base.apk")
     else: sys.exit("unknown shell command " + cmd)
 elif verb == "exec-out":
     m = re.fullmatch(r"dd if=\S+ bs=(\d+) skip=(\d+) count=(\d+) 2>/dev/null", rest[0])
@@ -228,6 +235,25 @@ class Base(unittest.TestCase):
                     os.environ.pop(name, None)
             rc = ad.main(argv)
         self.out, self.log = out.getvalue(), err.getvalue()
+        return rc
+
+    def check(self, *names, env=None):
+        """apkdelta --check NAMES; returns the exit code, sets self.out and self.log. Answers nothing."""
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--check", *names, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
+        which = ad.shutil.which
+        no_gh = lambda name, *a, **k: None if name == "gh" else which(name, *a, **k)
+        with mock.patch.dict(os.environ, {**self.env, **(env or {})}), \
+                mock.patch.object(sys, "stdin", io.StringIO("")), \
+                mock.patch.object(ad.shutil, "which", no_gh), \
+                mock.patch.object(ad.time, "sleep", lambda s: None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ.pop("ANDROID_SERIAL", None)
+            for name in ad.TOKEN_ENV:
+                os.environ.pop(name, None)
+            rc = ad.main(argv)
+        self.out, self.log = out.getvalue(), err.getvalue()
+        self.assertNotIn("[y/N]", self.log)
         return rc
 
     def ok(self, *args, **kw):
@@ -677,6 +703,129 @@ class SeedReads(Base):
             r = ad.Rates(self.cache)
         self.assertNotIn("spawn_s", r.data)
         self.assertEqual(r.data["bw_Bps"], 300000)
+
+
+class Check(Base):
+    def setUp(self):
+        super().setUp()
+        self.hub.add("v1", self.v1, published="2025-12-01T00:00:00Z")
+        self.hub.add("v2", self.v2, published="2026-01-01T00:00:00Z")
+        self.shalog = os.path.join(self.tmp, "sha.log")
+        self.env["FAKE_SHA_LOG"] = self.shalog
+
+    def patch_app(self, *releases):
+        """apps/fx.toml (patches) and staged releases (tag, size, target size)."""
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\n')
+        for tag, n, full in releases:
+            self.hub.add(tag, b"p" * n, name=f"{tag}.apkpatch.age")
+            self.hub.releases[-1]["body"] = f"Patch for testing\ntarget-size: {full}\n"
+
+    def test_update_found_names_installed_release_and_plans_delta(self):
+        self.assertEqual(self.check("ex"), 100, self.log)
+        self.assertEqual(self.out, "ex\n")
+        self.assertIn("installed = release v1 (1 release behind)", self.log)
+        self.assertIn("status    : update available", self.log)
+        self.assertIn("transfer  : delta", self.log)
+        self.assertRegex(self.log, r"ex\s+update\s+v1 -> v2\s+delta")
+        self.assertFalse(os.path.exists(self.final))           # nothing downloaded or written
+        self.assertFalse(os.path.exists(self.final + ".part"))
+        self.assertEqual(self.installs(), [])
+
+    def test_up_to_date_needs_no_range_request(self):
+        self.assertEqual(self.check(env={"FAKE_INSTALLED": os.path.join(self.tmp, "v2.apk")}), 0, self.log)
+        self.assertEqual(self.out, "")
+        self.assertIn("status    : up to date", self.log)
+        self.assertEqual(self.hub.served, 0)
+        self.assertEqual(self.read(self.shalog), b"hashed\n")
+
+    def test_hash_over_adb_without_sha256sum(self):
+        env = {"FAKE_INSTALLED": os.path.join(self.tmp, "v2.apk"), "FAKE_NO_SHA256SUM": "1"}
+        self.assertEqual(self.check("ex", env=env), 0, self.log)
+        self.assertIn("hashing over adb instead", self.log)
+        self.assertIn("status    : up to date", self.log)
+
+    def test_unknown_installed_build_differs(self):
+        self.hub.releases = [r for r in self.hub.releases if r["tag_name"] != "v1"]
+        self.assertEqual(self.check("ex"), 100, self.log)
+        self.assertIn("matches none of the 1 recent release(s)", self.log)
+        self.assertFalse(os.path.exists(self.shalog))           # no release of that size: no hashing
+        self.assertEqual(self.out, "ex\n")
+
+    def test_not_installed_is_not_an_update(self):
+        self.assertEqual(self.check("ex", env={"FAKE_INSTALLED": ""}), 0, self.log)
+        self.assertIn("status    : not installed", self.log)
+        self.assertIn("transfer  : full download", self.log)
+
+    def test_no_adb_device(self):
+        self.assertEqual(self.check("ex", env={"FAKE_DEVICES": ""}), 0, self.log)
+        self.assertIn("installed state unknown", self.log)
+        self.assertIn("status    : unknown", self.log)
+
+    def test_cached_latest_needs_no_download(self):
+        self.ok("--no-install")
+        served = self.hub.served
+        self.assertEqual(self.check("ex"), 100, self.log)
+        self.assertIn("cached: install needs no download", self.log)
+        self.assertEqual(self.hub.served, served)
+
+    def test_recorded_delta_failure_shows_full(self):
+        os.makedirs(os.path.dirname(self.state()))
+        ad.write_json(self.state(), {"delta_failed": {"utc": "2026-01-01T00:00:00Z", "tag": "v2", "reason": "x"}})
+        self.assertEqual(self.check("ex"), 100, self.log)
+        self.assertIn("a delta failed for this app", self.log)
+        self.assertRegex(self.log, r"ex\s+update\s+v1 -> v2\s+full")
+
+    def test_error_wins_over_updates_and_others_still_report(self):
+        self.assertEqual(self.check("ex", "nope"), 2, self.log)
+        self.assertEqual(self.out, "ex\n")
+        self.assertIn("no config", self.log)
+
+    def test_all_configured_apps_by_default(self):
+        self.patch_app(("fx-7-to-9", 3000, 100_000))
+        self.assertEqual(self.check(), 100, self.log)
+        self.assertEqual(self.out, "ex\nfx\n")
+
+    def test_patch_app_staged_update(self):
+        self.patch_app(("fx-7-to-9", 3000, 100_000))
+        self.assertEqual(self.check("fx"), 100, self.log)
+        self.assertIn("versionCode 7 -> 9", self.log)
+        self.assertIn("apkpatch --repo o/p --app fx", self.log)
+        self.assertIn("verdict   : patch saves", self.log)
+        self.assertRegex(self.log, r"fx\s+update\s+7 -> 9\s+patch 0.0 MB of 0.1 MB")
+
+    def test_patch_app_target_installed_is_current(self):
+        self.patch_app(("fx-5-to-7", 3000, 100_000))
+        self.assertEqual(self.check("fx"), 0, self.log)
+        self.assertIn("status    : up to date", self.log)
+
+    def test_patch_app_anchored_elsewhere(self):
+        self.patch_app(("fx-3-to-5", 3000, 100_000))
+        self.assertEqual(self.check("fx"), 0, self.log)
+        self.assertIn("apkpatch --set-anchor", self.log)
+        self.assertRegex(self.log, r"fx\s+unknown\s+7\s+staged patch starts at 3")
+
+    def test_patch_app_is_not_installed_by_apkdelta(self):
+        self.patch_app()
+        with open(os.path.join(self.apps, "fx.toml")) as f:
+            self.assertIn("patches", f.read())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = ad.main(["fx", "--apps", self.apps, "--dir", self.cache])
+        self.assertEqual(rc, 2)
+        self.assertIn("apkpatch --repo o/p --app fx", err.getvalue())
+
+    def test_patch_config_rejects_release_keys(self):
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\nasset = "x.apk"\n')
+        with self.assertRaises(ad.Fail):
+            ad.load_config(self.apps, "fx")
+
+    def test_several_apps_need_check(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ad.parse_args(["ex", "v2", "more"])
+        a = ad.parse_args(["--check", "ex", "fx"])
+        self.assertEqual((a.names, a.app, a.tag), (["ex", "fx"], None, None))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Design
 
 ## Pieces
-- `apkdelta.py`: the whole tool, Python 3.11+ standard library only. Logs go to stderr; stdout carries only the verified APK path. `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
+- `apkdelta.py`: the whole tool, Python 3.11+ standard library only. Logs go to stderr; stdout carries only the verified APK path (with `--check`, the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
 - `apkdelta.fish`: the `apkdelta` fish function; passes arguments through. `APKDELTA_HOME` overrides the clone path (default ~/dev/apkdelta/repo).
 - `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
 - `apkpatch.py` / `apkpatch.fish`: applies `.apkpatch` files (see Patches). `patchgen/`: makes them, plus the CI driver and reusable workflow.
@@ -14,6 +14,8 @@
 | package | Android package id |
 | latest | `newest` (default): newest published, non-draft, non-prerelease. `run-number`: highest `-runN` tag suffix among non-draft releases, prereleases included |
 | private | `true` for a private repo (default `false`); see Private repos |
+
+An app updated by apkpatch instead has only `patches` (the `owner/name` repo whose releases stage its patches; the patch series is the app name) and `package`, e.g. `apps/fenix-nightly.toml`. `apkdelta <app>` refuses such an app and names the apkpatch command; `--check` covers it.
 
 "Latest" looks at the 30 most recent releases. A release whose matching asset lacks a SHA-256 digest is skipped with a warning; asking for such a tag by name is refused.
 
@@ -32,7 +34,7 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 - Order used by the in-app updater: version, then stable above dev builds of the same version, then run number. apkdelta's `run-number` rule sorts a `v*` release (no `-runN` suffix) below every dev build, which is right for a developer's tool that follows dev builds.
 
 ## Usage
-`apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
+`apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. `apkdelta --check [app ...]` reports instead (see Check). Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 100 `--check` found an update, 130 interrupted.
 
 ## Cache
 `~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`), and `rates.json` (Worth-it gate) at the root; `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
@@ -44,6 +46,14 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 4. One `[y/N]` covers download and install (download only with `--no-install`; install only for a cached APK). `--dry-run` stops before it and writes nothing.
 5. Transfer, verify, `adb install -r` (streamed) with a live elapsed counter (a terminal redraws one line every second; otherwise a plain line every 10 s; adb's own output is shown after it ends, with the total time), show path, versionName, primaryCpuAbi, lastUpdateTime.
 6. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
+
+## Check (apkdelta 0.5.0)
+`apkdelta --check [app ...]` (default: every app in the config directory) asks nothing, downloads nothing beyond planning requests and writes nothing but `rates.json`.
+- Per release app: installed versionName and versionCode (`dumpsys package`), base.apk size, the latest release by the app's rule, and a status. The installed build is identified among the 30 recent releases: only when a release asset has the installed base.apk's size is the file hashed, on the device with `sha256sum` (toybox) or, if that fails, streamed over adb and hashed here. Same SHA-256 as the latest asset: up to date. Same as an older release: update, with how many releases behind. No match: update (the installed build is not one of the recent releases). Not installed, or no adb device: reported, not an update.
+- For an update it plans the transfer exactly as an install would (same delta-or-full decision, Worth-it gate, recorded delta failures, resumable partial, `--full`/`--delta`) and prints the bytes to fetch and the bandwidth line; a verified cached APK of the latest tag needs no download.
+- Per patches app: installed versionCode, the staged releases of its series, and a status: a patch from the installed versionCode is an update (patch size, bandwidth line, apkpatch's verdict); a staged target equal to the installed versionCode is up to date; a patch from another versionCode means the anchor is another build (`apkpatch --set-anchor`); nothing staged is unknown.
+- Each app ends with a `run :` line (the command that would update it). A summary lists every app: status, installed → latest, transfer.
+- stdout carries only the names of apps with an update, one per line. Exit: if any app's check failed, the first failure's code (it wins, so a script never mistakes a partial check for a clean one); else 100 if any app has an update; else 0. The other apps are still checked and reported after a failure.
 
 ## Delta
 - Seed: the installed base.apk, read with `adb exec-out "dd if=FILE bs=65536 skip=K count=C 2>/dev/null"` over the 64 KiB blocks around the wanted bytes; the extra leading and trailing bytes are dropped. `skip=` seeks, so a read costs the same anywhere in the file (toybox `tail -c +N` reads through the first N bytes: 0.15 s at the start, 1.06 s at 150 MB on the tablet). Whole blocks because the tablet's toybox 0.8.0 dd has no `iflag=skip_bytes`.

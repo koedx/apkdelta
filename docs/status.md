@@ -1,6 +1,7 @@
-# Status — 2026-12-08T09:55Z
+# Status — 2026-12-08T10:05Z
 
 ## UNVERIFIED claims
+- `apkdelta --check` (0.5.0) on the tablet (local tests only): `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb), the `dumpsys package | grep` versionName/versionCode parse on Android 10, and the fenix-nightly patch check against koedx/apkdelta-patches (repo not created yet: until then that app's check fails with a GitHub 404 and the exit code is 3).
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.
 - Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
@@ -36,6 +37,7 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
 - apkpatch 0.4.0 encryption: 58 local tests pass (encrypted round trip, wrong or missing identity, refusal without a recipient, neutral notes).
+- 0.5.0 `--check`: 76 local tests pass (update, up to date with no range request, hashing fallback, unknown build, not installed, no adb, cached, recorded delta failure, error precedence, all apps by default, patches app: staged, current, anchored elsewhere, refused by `apkdelta <app>`).
 - 0.4.0 / 0.3.0 worth-it gate: 53 local tests pass (cost model, coalescing, rates file, forced and refused deltas in the mock flow).
 
 ## Verified in the workspace (Linux, not the tablet), 2026-11-29
@@ -54,10 +56,11 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 4. Full download and resume (154 MB): `apkdelta filen <tag> --full --no-install` on an uncached tag, Ctrl-C partway, rerun.
 5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
 6. Worth-it gate (0.4.0): `apkdelta filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apkdelta filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
+7. Check (0.5.0): `apkdelta --check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apkdelta --check amvc` with the device unplugged from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
 2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01).
-3. `apkdelta --check [app...]`: no prompts; per app installed versionName/versionCode, latest tag, status (installed base.apk sha256 = release digest means up to date), delta or full with the saving (worth-it verdict); fenix-nightly via the apkpatch staged patch; exit 100 if updates. Tests, design.md, decision entry.
+3. DONE (local tests; tablet run is test 7): `apkdelta --check [app ...]` in apkdelta 0.5.0 (2026-12-08T10:05Z, decisions.md).
 4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by apkpatch).
-5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; link `apkpatch.fish`; apply the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted) with `--repo koedx/apkdelta-patches`; verify the first CI patch; run a real delta with the dd seed reader; then merge `patches` into `main` and record the tablet tests above.
+5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; link `apkpatch.fish`; apply the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted) with `--repo koedx/apkdelta-patches`; verify the first CI patch; run a real delta with the dd seed reader; tablet test 7 (`--check`); then merge `patches` into `main` and record the tablet tests above.

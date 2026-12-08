@@ -4,9 +4,10 @@
 An update is rebuilt from the installed APK (the "seed", read through adb exec-out) plus single-range
 fetches of what changed, then verified against the release asset's SHA-256 digest. Design: docs/design.md.
 
-Logs go to stderr. The only stdout output is the path of a verified APK.
+Logs go to stderr. The only stdout output is the path of a verified APK (with --check: the names of apps
+that have an update, one per line).
 Exit codes: 0 ok (including a declined prompt), 1 install failed, 2 preflight/usage, 3 network,
-4 verification failed, 130 interrupted.
+4 verification failed, 100 --check found an update, 130 interrupted.
 """
 import argparse, datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
 import statistics, subprocess, sys, time, zlib
@@ -17,7 +18,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 REVISION_DATE = "2026-12-08"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -148,22 +149,39 @@ def load_config(apps_dir, app):
             cfg = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         raise Fail(f"{path}: {e}", 2)
-    unknown = set(cfg) - {"repo", "asset", "package", "latest", "private"}
+    if "patches" in cfg:
+        return _patch_config(path, cfg)
+    cfg["kind"] = "release"
+    unknown = set(cfg) - {"repo", "asset", "package", "latest", "private", "kind"}
     if unknown:
         raise Fail(f"{path}: unknown key(s) {sorted(unknown)}", 2)
     cfg.setdefault("latest", "newest")
     cfg.setdefault("private", False)
     if not isinstance(cfg["private"], bool):
         raise Fail(f"{path}: key 'private' must be true or false", 2)
-    rules = {
-        "repo": r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
-        "asset": r"[^/\\]+",
-        "package": r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
-        "latest": r"newest|run-number",
-    }
+    rules = {"repo": REPO_RX, "asset": r"[^/\\]+", "package": PACKAGE_RX, "latest": r"newest|run-number"}
+    _check_keys(path, cfg, rules)
+    return cfg
+
+
+REPO_RX = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"
+PACKAGE_RX = r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"
+
+
+def _check_keys(path, cfg, rules):
     for key, rx in rules.items():
         if not isinstance(cfg.get(key), str) or not re.fullmatch(rx, cfg[key]):
             raise Fail(f"{path}: key '{key}' is missing or invalid (must match {rx})", 2)
+
+
+def _patch_config(path, cfg):
+    """An app updated by apkpatch: `patches` names the repo whose releases stage the patches;
+    the patch series is the app name."""
+    unknown = set(cfg) - {"patches", "package"}
+    if unknown:
+        raise Fail(f"{path}: unknown key(s) {sorted(unknown)} (a patches app has only patches and package)", 2)
+    _check_keys(path, cfg, {"patches": REPO_RX, "package": PACKAGE_RX})
+    cfg["kind"] = "patch"
     return cfg
 
 
@@ -383,6 +401,23 @@ class Adb:
         if not paths:
             raise SeedFail(f"{pkg} is listed but `pm path` returned no path")
         return next((p for p in paths if p.endswith("/base.apk")), paths[0])
+
+    def version(self, pkg):
+        """(versionName, versionCode) of an installed package; the first block wins (the active one)."""
+        out = self.text(f"dumpsys package {pkg} | grep -E 'versionCode=|versionName='")
+        name = re.search(r"versionName=(\S+)", out)
+        code = re.search(r"versionCode=(\d+)", out)
+        return (clean(name.group(1)) if name else None), (int(code.group(1)) if code else None)
+
+    def sha256(self, path):
+        """SHA-256 of a device file computed on the device (toybox sha256sum), or None if that fails."""
+        try:
+            out = self.text(f"sha256sum {shlex.quote(path)}")
+        except SeedFail as e:
+            warn(f"on-device sha256sum failed ({e}); hashing over adb instead")
+            return None
+        m = re.match(r"([0-9a-f]{64})\s", out + " ")
+        return m.group(1) if m else None
 
 
 class Seed:
@@ -834,7 +869,8 @@ def release_by_tag(api, cfg, tag, token=None):
     return describe(tag, asset, cfg["private"])
 
 
-def latest_release(api, cfg, token=None):
+def ranked_releases(api, cfg, token=None):
+    """[(tag, asset)] of the 30 most recent releases with a matching asset, best first by the latest rule."""
     rule = cfg["latest"]
     cands = []
     for r in http_json(f"{api}/repos/{cfg['repo']}/releases?per_page=30", token):
@@ -847,12 +883,53 @@ def latest_release(api, cfg, token=None):
         key = (int(run.group(1)) if run else -1, r.get("published_at") or "", r["tag_name"])
         cands.append((key, r["tag_name"], asset))
     cands.sort(key=lambda c: c[0], reverse=True)
-    for _, tag, asset in cands:
+    return [(tag, asset) for _, tag, asset in cands]
+
+
+def latest_release(api, cfg, token=None):
+    cands = ranked_releases(api, cfg, token)
+    for tag, asset in cands:
         if DIGEST.fullmatch(asset.get("digest") or ""):
-            log(f"  latest by rule '{rule}': {clean(tag)} ({len(cands)} release(s) have a matching asset)")
+            log(f"  latest by rule '{cfg['latest']}': {clean(tag)} ({len(cands)} release(s) have a matching asset)")
             return describe(tag, asset, cfg["private"])
         warn(f"skipping {clean(tag)}: its asset has no SHA-256 digest")
     raise Fail(f"no release with a SHA-256-verifiable asset matching {cfg['asset']!r}", 3)
+
+
+def patch_series(api, repo, app):
+    """Staged patches of a series: releases <app>-<fromVC>-to-<toVC> with a digest-checked .apkpatch(.age)
+    asset, as describe() dicts plus src/dst versionCodes, token and full (target size from the notes),
+    newest target first. A 404 is retried with a token, in case the patch repo is private."""
+    token = None
+    try:
+        rels = http_json(f"{api}/repos/{repo}/releases?per_page=30")
+    except Fail as e:
+        if " 404 " not in f" {e} ":
+            raise
+        token = github_token()
+        rels = http_json(f"{api}/repos/{repo}/releases?per_page=30", token)
+    out = []
+    for r in rels:
+        m = re.fullmatch(rf"{re.escape(app)}-(\d+)-to-(\d+)", r.get("tag_name", ""))
+        if not m or r.get("draft"):
+            continue
+        asset = match_asset(r, "*.apkpatch.age") or match_asset(r, "*.apkpatch")
+        if not asset:
+            continue
+        if not DIGEST.fullmatch(asset.get("digest") or ""):
+            warn(f"skipping {clean(r['tag_name'])}: its patch has no SHA-256 digest")
+            continue
+        rel = describe(r["tag_name"], asset, private=token is not None)
+        full = re.search(r"^target-size: (\d+)$", r.get("body") or "", re.M)
+        rel.update(src=int(m.group(1)), dst=int(m.group(2)), token=token, full=int(full.group(1)) if full else None)
+        out.append(rel)
+    out.sort(key=lambda r: r["dst"], reverse=True)
+    return out
+
+
+def find_patch(api, repo, app, vc):
+    """The staged patch from installed versionCode vc (newest target), or None."""
+    return next((r for r in patch_series(api, repo, app) if r["src"] == vc), None)
 
 
 # ---------------------------------------------------------------- cache and state
@@ -1189,13 +1266,284 @@ def prune(appdir, current):
             log(f"  removed directory {d}")
 
 
+# ---------------------------------------------------------------- delta or full
+
+def decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=False):
+    """Delta plan or full download for rel: (segs or None, why it is full, parsed release zip or None).
+    need_zip parses the release zip even for a full download (first install: certificate). The seed,
+    once opened, is kept in ctx["seed"] so its timings are learned. Logs the link, coalesce and verdict."""
+    size = rel["size"]
+    segs = why = new = None
+    failed = state.failure()
+    if a.full:
+        why = "--full"
+    elif not seed_path:
+        why = "no installed APK to use as seed"
+    elif failed and not a.delta:
+        why = (f"a delta failed for this app on {clean(failed.get('utc'))} "
+               f"({clean(failed.get('reason'))}); --delta retries")
+    if not why or need_zip:
+        try:
+            new = parse_zip(remote, size)
+        except Fail as e:
+            if e.code == 3:          # network trouble: stop, do not offer a full download instead
+                raise
+            warn(f"cannot read the release APK's structure: {e}")
+            why = why or str(e)
+    if not why:
+        try:
+            seed = ctx["seed"] = Seed(seed_path, adb)
+            segs = plan(new[0], parse_zip(seed, seed.size)[0], size)
+            if not any(k == "copy" for k, *_ in segs):
+                segs, why = None, "nothing reusable in the installed APK"
+        except SeedFail as e:
+            segs, why = None, str(e)
+        except Fail as e:
+            if e.code == 3:
+                raise
+            segs, why = None, str(e)
+    if segs:
+        seed = ctx.get("seed")
+        r = rates.current(remote, seed)[0]
+        log(f"  link      : {rates.describe(remote, seed)}")
+        merged, n, nbytes = coalesce(segs, r)
+        if any(k == "copy" for k, *_ in merged):
+            segs = merged
+            if n:
+                log(f"  coalesce  : {n} seed cop{'y' if n == 1 else 'ies'} ({mb(nbytes)}) fetched instead, "
+                    f"saving adb calls and range requests")
+        worth, reason = verdict(trim(segs, part.have), r)
+        if segs is not merged:
+            worth, reason = False, "downloading every seed copy costs less than reading it over adb"
+        if worth:
+            log(f"  verdict   : delta {reason}")
+        elif a.delta:
+            log(f"  verdict   : full download would be cheaper ({reason}); --delta forces the delta")
+        else:
+            segs, why = None, f"delta not worth it: {reason}; --delta forces it"
+    return segs, why, new
+
+
+# ---------------------------------------------------------------- check (no prompts)
+
+UPDATES = ("update", "differs")         # statuses that count as an update (exit 100)
+STATUS_TEXT = {
+    "current": "up to date",
+    "update": "update available",
+    "differs": "update available (installed build is not one of the recent releases)",
+    "absent": "not installed",
+    "unknown": "unknown",
+    "error": "check failed",
+}
+
+
+def installed_info(adb, pkg):
+    """dict(path, size, name, code) of the installed base.apk, or None if the package is not installed."""
+    path = adb.installed_apk(pkg)
+    if not path:
+        return None
+    name, code = adb.version(pkg)
+    size = Seed(path, adb).size
+    return dict(path=path, size=size, name=name, code=code)
+
+
+def installed_sha(adb, inst):
+    """SHA-256 of the installed base.apk: on the device, else streamed over adb (one read of the file)."""
+    if "sha" not in inst:
+        sha = adb.sha256(inst["path"])
+        if not sha:
+            h, seed = hashlib.sha256(), Seed(inst["path"], adb)
+            prog = Progress(seed.size, "hash base.apk")
+            seed.stream(0, seed.size, lambda b: (h.update(b), prog.add(len(b))))
+            prog.finish()
+            sha = h.hexdigest()
+        inst["sha"] = sha
+        log(f"  installed sha256 {sha}")
+    return inst["sha"]
+
+
+def show_installed(inst):
+    v = f"{inst['name'] or '?'} (versionCode {inst['code'] if inst['code'] is not None else '?'})"
+    log(f"  installed : {v}, base.apk {mb(inst['size'])}")
+    return v
+
+
+def check_release(a, name, cfg, adb, rates):
+    row = dict(app=name, status="unknown", installed="", latest="", transfer="")
+    pkg = cfg["package"]
+    appdir = os.path.join(os.path.abspath(a.dir), name)
+    token = github_token() if cfg["private"] else None
+    log(f"  {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
+
+    inst = None
+    if adb:
+        inst = installed_info(adb, pkg)
+        if inst:
+            row["installed"] = show_installed(inst)
+        else:
+            log(f"  installed : no ({pkg} is not installed)")
+            row["status"], row["installed"] = "absent", "-"
+
+    ranked = ranked_releases(a.api, cfg, token)
+    good = []
+    for tag, asset in ranked:
+        if DIGEST.fullmatch(asset.get("digest") or ""):
+            good.append(describe(tag, asset, cfg["private"]))
+        elif not good:
+            warn(f"skipping {clean(tag)}: its asset has no SHA-256 digest")
+    if not good:
+        raise Fail(f"no release with a SHA-256-verifiable asset matching {cfg['asset']!r}", 3)
+    rel = good[0]
+    row["latest"] = clean(rel["tag"])
+    log(f"  latest    : {clean(rel['tag'])} by rule '{cfg['latest']}': {clean(rel['name'])}, {mb(rel['size'])}")
+
+    if inst:
+        same = [r for r in good if r["size"] == inst["size"]]
+        hit = next((r for r in same if r["sha"] == installed_sha(adb, inst)), None) if same else None
+        if hit is rel:
+            row["status"], row["installed"] = "current", clean(rel["tag"])
+        elif hit:
+            row["status"], row["installed"] = "update", clean(hit["tag"])
+            behind = good.index(hit)
+            log(f"  installed = release {clean(hit['tag'])} ({behind} release{'s' if behind != 1 else ''} behind)")
+        else:
+            row["status"] = "differs"
+            log(f"  installed base.apk matches none of the {len(good)} recent release(s) by size and SHA-256")
+    log(f"  status    : {STATUS_TEXT[row['status']]}")
+    if row["status"] == "current":
+        return row
+
+    cached = cached_apk(appdir, rel["tag"], cfg["asset"])
+    if cached and cached["sha"] == rel["sha"]:
+        row["transfer"] = "cached: install needs no download"
+        log(f"  transfer  : {row['transfer']} ({cached['path']})")
+        log(f"  run       : apkdelta {name} {clean(rel['tag'])}")
+        return row
+    final = os.path.join(tag_dir(appdir, rel["tag"]), rel["name"])
+    part, remote, ctx = Partial(final, rel), Remote(rel["url"], token), {}
+    try:
+        segs, why, _ = decide(a, rel, remote, adb, inst and inst["path"], part, DeltaState(appdir), rates, ctx)
+    finally:
+        rates.learn(remote, ctx.get("seed"))
+    left = rel["size"] - part.have
+    if segs:
+        todo = trim(segs, part.have)
+        fetch = sum(e - s for k, s, e, _ in todo if k == "fetch")
+        nreq = sum(k == "fetch" for k, *_ in todo)
+        row["transfer"] = f"delta {mb(fetch)} of {mb(rel['size'])}"
+        log(f"  transfer  : delta, {mb(fetch)} in {nreq} range request(s), {mb(left - fetch)} from the installed APK")
+    else:
+        fetch = left
+        row["transfer"] = f"full {mb(fetch)}"
+        log(f"  transfer  : full download of {mb(fetch)} ({why})")
+    if part.have:
+        log(f"  resume    : {mb(part.have)} already in {part.path}")
+    log(f"  bandwidth : {savings(fetch, rel['size'])}")
+    log(f"  run       : apkdelta {name}")
+    return row
+
+
+def check_patch(a, name, cfg, adb, rates):
+    row = dict(app=name, status="unknown", installed="", latest="", transfer="")
+    pkg, repo = cfg["package"], cfg["patches"]
+    log(f"  patches from {repo}  package {pkg}")
+    vc = None
+    if adb:
+        inst = installed_info(adb, pkg)
+        if not inst:
+            log(f"  installed : no ({pkg} is not installed)")
+            row["status"], row["installed"] = "absent", "-"
+            log(f"  status    : {STATUS_TEXT['absent']}; install the build to anchor by hand (apkpatch --set-anchor)")
+            return row
+        show_installed(inst)
+        vc = inst["code"]
+        if vc is None:
+            raise Fail(f"could not read the versionCode of {pkg}", 2)
+        row["installed"] = str(vc)
+    series = patch_series(a.api, repo, name)
+    if series:
+        row["latest"] = str(series[0]["dst"])
+        log(f"  staged    : " + ", ".join(clean(r["tag"]) for r in series))
+    else:
+        log(f"  staged    : none on {repo}")
+    staged = next((r for r in series if r["src"] == vc), None) if vc is not None else None
+    if staged:
+        row["status"], row["latest"] = "update", str(staged["dst"])
+        log(f"  status    : {STATUS_TEXT['update']}: versionCode {vc} -> {staged['dst']}")
+        row["transfer"] = f"patch {mb(staged['size'])}" + (f" of {mb(staged['full'])}" if staged["full"] else "")
+        log(f"  transfer  : patch {mb(staged['size'])} ({clean(staged['name'])}), then a rebuild on the device")
+        if staged["full"]:
+            log(f"  bandwidth : {savings(staged['size'], staged['full'])}")
+            worth, reason = patch_verdict(staged["size"], staged["full"], rates.current()[0])
+            log(f"  verdict   : {'patch' if worth else 'a full download looks cheaper:'} {reason}")
+            if not worth:
+                row["transfer"] += " (full looks cheaper)"
+        log(f"  run       : apkpatch --repo {repo} --app {name}")
+    elif vc is None:
+        log("  status    : unknown (no adb device to read the installed versionCode)")
+    elif any(r["dst"] == vc for r in series):
+        row["status"] = "current"
+        log(f"  status    : {STATUS_TEXT['current']} (the staged patch's target is installed)")
+    elif series:
+        row["note"] = f"staged patch starts at {series[0]['src']}"
+        log(f"  status    : unknown: the staged patch starts at versionCode {series[0]['src']}, not the installed "
+            f"{vc}; after a manual update, anchor it with apkpatch --set-anchor URL")
+    else:
+        log("  status    : unknown: nothing staged (up to date, or the workflow has not run)")
+    return row
+
+
+def check(a, rates):
+    """Report installed vs latest for each app, with what an update would download. No prompts, no
+    downloads beyond planning. Exit: the first error's code if any check failed, else 100 if any app has
+    an update, else 0. stdout: the names of apps with an update, one per line."""
+    names = a.names or list_apps(a.apps)
+    if not names:
+        log(f"no configured apps in {a.apps}")
+        return 2
+    banner("Device")
+    try:
+        adb = Adb(a.serial)
+    except SeedFail as e:
+        adb = None
+        warn(f"installed state unknown: {e}")
+    rows = []
+    for name in names:
+        banner(f"Check {clean(name)}")
+        try:
+            cfg = load_config(a.apps, name)
+            rows.append((check_patch if cfg["kind"] == "patch" else check_release)(a, name, cfg, adb, rates))
+        except Fail as e:
+            log(colored(f"  error: {e}", "31"))
+            rows.append(dict(app=name, status="error", installed="", latest="", transfer=str(e), code=e.code))
+    banner(f"Summary {utcnow()}")
+    w = max(len(r["app"]) for r in rows)
+    for r in rows:
+        ver = f"{r['installed']} -> {r['latest']}" if r["status"] in UPDATES else (r["installed"] or r["latest"])
+        extra = r["transfer"] or r.get("note", "")
+        line = f"  {clean(r['app']):<{w}}  {r['status']:<8} {clean(ver):<34} {clean(extra)}".rstrip()
+        log(colored(line, {"current": "32", "error": "31"}.get(r["status"], "33" if r["status"] in UPDATES else "0")))
+    for r in rows:
+        if r["status"] in UPDATES:
+            print(r["app"])
+    errors = [r for r in rows if r["status"] == "error"]
+    if errors:
+        log(colored(f"\n  {len(errors)} check(s) failed; exit {errors[0]['code']}", "31"))
+        return errors[0]["code"]
+    return 100 if any(r["status"] in UPDATES for r in rows) else 0
+
+
 # ---------------------------------------------------------------- main flow
 
 def parse_args(argv):
     here = os.path.dirname(os.path.realpath(__file__))
     ap = argparse.ArgumentParser(prog="apkdelta", description="Delta-install an APK from a GitHub release.")
-    ap.add_argument("app", nargs="?", help="app name (apps/<app>.toml); omit to list configured apps")
-    ap.add_argument("tag", nargs="?", help="release tag (default: latest, which needs the network)")
+    ap.add_argument("names", nargs="*", metavar="app [tag]",
+                    help="app name (apps/<app>.toml) and optional release tag (default: latest, which needs the "
+                         "network); with --check, any number of app names (default: all configured apps)")
+    ap.add_argument("--check", action="store_true",
+                    help="report installed vs latest and what an update would download; no prompts; "
+                         "exit 100 if an update is available")
     ap.add_argument("--dry-run", action="store_true", help="show the transfer plan and stop")
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--full", action="store_true", help="full download, no delta")
@@ -1208,7 +1556,12 @@ def parse_args(argv):
                     help="config directory (default: %(default)s)")
     ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
     ap.add_argument("--version", action="version", version=f"apkdelta {APP_VERSION} ({REVISION_DATE})")
-    return ap.parse_args(argv)
+    a = ap.parse_args(argv)
+    if not a.check and len(a.names) > 2:
+        ap.error("give one app and at most one tag (several apps only with --check)")
+    a.app = None if a.check else (a.names[0] if a.names else None)
+    a.tag = None if a.check else (a.names[1] if len(a.names) > 1 else None)
+    return a
 
 
 def run(argv=None):
@@ -1222,11 +1575,16 @@ def run(argv=None):
 
 def flow(a, rates, ctx):
     log(colored(f"apkdelta {APP_VERSION} ({REVISION_DATE})  started {utcnow()}", "1"))
+    if a.check:
+        return check(a, rates)
     if not a.app:
         log(f"usage: apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]\n"
+            f"       apkdelta --check [app ...]\n"
             f"configured apps in {a.apps}: {', '.join(list_apps(a.apps)) or 'none'}")
         return 2
     cfg = load_config(a.apps, a.app)
+    if cfg["kind"] == "patch":
+        raise Fail(f"{a.app} is updated by binary patches: apkpatch --repo {cfg['patches']} --app {a.app}", 2)
     pkg = cfg["package"]
     appdir = os.path.join(os.path.abspath(a.dir), a.app)
     log(f"  app {a.app}: {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
@@ -1315,55 +1673,8 @@ def flow(a, rates, ctx):
         if free < need:
             raise Fail(f"not enough free space for {appdir}", 2)
 
-        why = None
-        failed = state.failure()
-        if a.full:
-            why = "--full"
-        elif not seed_path:
-            why = "no installed APK to use as seed"
-        elif failed and not a.delta:
-            why = (f"a delta failed for this app on {clean(failed.get('utc'))} "
-                   f"({clean(failed.get('reason'))}); --delta retries")
-        new = None
-        if not why or first:
-            try:
-                new = parse_zip(remote, size)
-            except Fail as e:
-                if e.code == 3:          # network trouble: stop, do not offer a full download instead
-                    raise
-                warn(f"cannot read the release APK's structure: {e}")
-                why = why or str(e)
-        if not why:
-            try:
-                seed = ctx["seed"] = Seed(seed_path, adb)
-                seed_entries = parse_zip(seed, seed.size)[0]
-                segs = plan(new[0], seed_entries, size)
-                if not any(k == "copy" for k, *_ in segs):
-                    segs, why = None, "nothing reusable in the installed APK"
-            except SeedFail as e:
-                segs, why = None, str(e)
-            except Fail as e:
-                if e.code == 3:
-                    raise
-                segs, why = None, str(e)
-        if segs:
-            r = rates.current(remote, seed)[0]
-            log(f"  link      : {rates.describe(remote, seed)}")
-            merged, n, nbytes = coalesce(segs, r)
-            if any(k == "copy" for k, *_ in merged):
-                segs = merged
-                if n:
-                    log(f"  coalesce  : {n} seed cop{'y' if n == 1 else 'ies'} ({mb(nbytes)}) fetched instead, "
-                        f"saving adb calls and range requests")
-            worth, reason = verdict(trim(segs, part.have), r)
-            if segs is not merged:
-                worth, reason = False, "downloading every seed copy costs less than reading it over adb"
-            if worth:
-                log(f"  verdict   : delta {reason}")
-            elif a.delta:
-                log(f"  verdict   : full download would be cheaper ({reason}); --delta forces the delta")
-            else:
-                segs, why = None, f"delta not worth it: {reason}; --delta forces it"
+        segs, why, new = decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=first)
+        seed = ctx.get("seed")
         if first and new:
             certs = signer_certs(remote, *new)
         if part.have:

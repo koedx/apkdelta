@@ -1,6 +1,7 @@
 # apkdelta.fish - fish entry point for apkdelta.py (see docs/design.md)
 # Needs: python3 (3.11+), adb (pkg install android-tools) connected to the tablet itself.
 # Usage: apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]
+#        apkdelta --check [app ...]   (no prompts; exit 100 when an update is available)
 # Autoload: link this file into ~/.config/fish/functions/. Overrides: APKDELTA_HOME (clone),
 # APKDELTA_APKS (cache root), APKDELTA_APPS (config directory).
 

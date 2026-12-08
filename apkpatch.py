@@ -17,7 +17,7 @@ Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight/usage, 
 """
 import argparse, hashlib, json, lzma, os, re, shutil, subprocess, sys, tarfile, time, types, urllib.request, zlib
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 REVISION_DATE = "2026-12-08"
 CHUNK = 1 << 20
 MARGIN = 64 * 1024 * 1024
@@ -274,31 +274,7 @@ def keepalive(repo, app):
     log(f"  workflow {app}.yml: " + ("enabled" if rc == 0 else f"could not enable ({out[:200]})"))
 
 
-def find_patch(api, repo, app, vc):
-    """Newest release fenix-nightly-<vc>-to-<N> with a digest-checked .apkpatch asset, or None."""
-    token = None
-    try:
-        rels = ad.http_json(f"{api}/repos/{repo}/releases?per_page=30")
-    except Fail as e:
-        if " 404 " not in f" {e} ":
-            raise
-        token = ad.github_token()
-        rels = ad.http_json(f"{api}/repos/{repo}/releases?per_page=30", token)
-    best = None
-    for r in rels:
-        m = re.fullmatch(rf"{re.escape(app)}-(\d+)-to-(\d+)", r.get("tag_name", ""))
-        if not m or int(m.group(1)) != vc or r.get("draft"):
-            continue
-        asset = ad.match_asset(r, "*.apkpatch.age") or ad.match_asset(r, "*.apkpatch")
-        if asset and (best is None or int(m.group(2)) > best[0]):
-            best = (int(m.group(2)), r["tag_name"], asset, r.get("body") or "")
-    if not best:
-        return None
-    _, tag, asset, body = best
-    rel = ad.describe(tag, asset, private=token is not None)
-    full = re.search(r"^target-size: (\d+)$", body, re.M)
-    rel["token"], rel["full"] = token, int(full.group(1)) if full else None
-    return rel
+find_patch = ad.find_patch     # shared with apkdelta --check
 
 
 def fetch_patch(rel, root, rates=None):

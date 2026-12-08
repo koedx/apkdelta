@@ -20,6 +20,7 @@ ln -sv ~/dev/apkdelta/repo/apkdelta.fish ~/.config/fish/functions/apkdelta.fish
 apkdelta filen --dry-run     # show the transfer plan
 apkdelta filen               # newest release: one prompt covers download and install
 apkdelta filen apk-7153fce-run6   # a given tag; works offline if cached
+apkdelta --check             # every app: installed vs latest, what an update would fetch; exit 100 if any
 ```
 
 Options: `--full`, `--delta` (force a delta the cost model rejects), `--no-install`, `--serial S`.

@@ -1,4 +1,4 @@
-# Status — 2026-12-08T09:20Z
+# Status — 2026-12-08T09:55Z
 
 ## UNVERIFIED claims
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
@@ -58,3 +58,6 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
 2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01).
+3. `apkdelta --check [app...]`: no prompts; per app installed versionName/versionCode, latest tag, status (installed base.apk sha256 = release digest means up to date), delta or full with the saving (worth-it verdict); fenix-nightly via the apkpatch staged patch; exit 100 if updates. Tests, design.md, decision entry.
+4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by apkpatch).
+5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; link `apkpatch.fish`; apply the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted) with `--repo koedx/apkdelta-patches`; verify the first CI patch; run a real delta with the dd seed reader; then merge `patches` into `main` and record the tablet tests above.

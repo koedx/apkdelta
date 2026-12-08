@@ -2,7 +2,7 @@
 armeabi-v7a Firefox Nightly on archive.mozilla.org, published as a release of the patches repo.
 
 usage: python3 -I fenix_nightly.py --anchor JSON --repo OWNER/NAME --work DIR --recipient age1... [--level "--ultra -22"]
-ANCHOR is {"versionCode": N, "sha256": hex, "size": N, "url": archive APK URL}, set by apkpatch after an
+ANCHOR is {"versionCode": N, "sha256": hex, "size": N, "url": archive APK URL}, set by apd (apkpatch engine) after an
 asserted install. Needs gh (GH_TOKEN with contents: write), curl, zstd and age.
 The patch is published as <tag>.apkpatch.age, encrypted to --recipient (default $PATCH_AGE_RECIPIENT);
 there is no unencrypted mode. Release notes carry only sizes (target-size: N).
@@ -103,10 +103,10 @@ def prune(repo, keep):
 
 
 def release_notes(target_size, patch_size):
-    """Neutral notes: the target's name, URL and digest stay inside the encrypted manifest. apkpatch reads
+    """Neutral notes: the target's name, URL and digest stay inside the encrypted manifest. apd reads
     target-size for its worth-it verdict."""
     return (f"Encrypted patch, {patch_size:,} B vs full APK {target_size:,} B "
-            f"(saves {100 * (1 - patch_size / target_size):.0f}%). Apply with apkpatch (koedx/apkdelta).\n\n"
+            f"(saves {100 * (1 - patch_size / target_size):.0f}%). Apply with apd update (koedx/apkdelta).\n\n"
             f"target-size: {target_size}")
 
 

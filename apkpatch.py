@@ -1,24 +1,15 @@
-"""apkpatch: rebuild an APK byte-exactly from an installed older version plus an .apkpatch file, then install it.
+"""apkpatch - the binary-patch engine of apd (koedx/apkdelta): rebuild an APK byte-exactly from an installed
+older version plus an .apkpatch file. The command line is apd.py (`apd update`, `apd apply`, `apd anchor`).
 
 The patch carries the target's ZIP metadata, per-entry deflate levels and zstd deltas of changed entries
 against the installed (seed) app's contents. Seed entries are read from the installed split APKs over adb.
 Any seed entry that does not match is fetched from the target URL by HTTP Range instead.
 Result is checked against the target's SHA-256 before install; Android verifies the signature.
-
-usage: apkpatch.py [PATCH] [--repo OWNER/NAME] [--app NAME] [--set-anchor URL] [--no-install] [--serial S]
-                   [--seed-apk FILE ...] [--dir DIR] [--identity FILE]
-Published patches are age-encrypted (PATCH.apkpatch.age): after the release digest check they are decrypted
-next to the download with the identity in ~/.config/apkdelta/age-key.txt (--identity, $APKPATCH_AGE_KEY).
-With --repo: keep the repo's patch workflow enabled, download the staged patch for the installed build
-(resumable), apply it, and after an asserted install move the anchor (repo variable <APP>_ANCHOR) and
-run the workflow. See docs/design.md "Patches".
-Needs: python3 (stock zlib), zstd and age (pkg install zstd age), adb, gh (for --repo), apkdelta.py alongside.
-Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight/usage, 3 network, 4 verification, 130 interrupted.
+Published patches are age-encrypted (PATCH.apkpatch.age) and decrypted with ~/.config/apkdelta/age-key.txt.
+Needs: python3 (stock zlib), zstd and age (pkg install zstd age), adb, gh (anchor and workflow).
 """
-import argparse, hashlib, json, lzma, os, re, shutil, subprocess, sys, tarfile, time, types, urllib.request, zlib
+import hashlib, json, lzma, os, re, shutil, subprocess, sys, tarfile, time, types, urllib.request, zlib
 
-APP_VERSION = "0.4.1"
-REVISION_DATE = "2026-12-08"
 CHUNK = 1 << 20
 MARGIN = 64 * 1024 * 1024
 
@@ -114,7 +105,7 @@ def fetch_range(url, start, length, tries=5):
     for k in range(1, tries + 1):
         try:
             req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}",
-                                                       "User-Agent": f"apkpatch/{APP_VERSION}"})
+                                                       "User-Agent": ad.AGENT})
             with urllib.request.urlopen(req, timeout=60) as r:
                 cr = r.headers.get("Content-Range", "")
                 if r.status != 206 or not cr.startswith(f"bytes {start}-{start + length - 1}/"):
@@ -269,12 +260,16 @@ def gh(*args):
 
 
 def keepalive(repo, app):
-    """Scheduled workflows in public repos stop after 60 days without activity; enabling is a no-op otherwise."""
-    rc, out = gh("workflow", "enable", f"{app}.yml", "--repo", repo)
+    """Scheduled workflows in public repos stop after 60 days without activity; enabling is a no-op otherwise.
+    Best effort: a missing gh only warns."""
+    try:
+        rc, out = gh("workflow", "enable", f"{app}.yml", "--repo", repo)
+    except Fail as e:
+        warn(f"workflow {app}.yml not re-enabled: {e}")
+        return
     log(f"  workflow {app}.yml: " + ("enabled" if rc == 0 else f"could not enable ({out[:200]})"))
 
 
-find_patch = ad.find_patch     # shared with apkdelta --check
 
 
 def fetch_patch(rel, root, rates=None):
@@ -363,176 +358,105 @@ def set_anchor(adb, pkg, repo, app, url, want_sha=None, want_vc=None):
     log(f"  workflow {app}.yml: " + ("started" if rc == 0 else f"not started ({out[:200]})"))
 
 
-# ---------------------------------------------------------------- main
+# ---------------------------------------------------------------- load, prepare, execute (no prompts)
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(prog="apkpatch", description="Rebuild and install an APK from an .apkpatch file.")
-    ap.add_argument("patch", nargs="?", help="local .apkpatch file (default: the staged patch from --repo)")
-    ap.add_argument("--repo", help="patch repo (OWNER/NAME): fetch the staged patch, and move the anchor after install")
-    ap.add_argument("--app", default="fenix-nightly", help="patch series name (default fenix-nightly)")
-    ap.add_argument("--set-anchor", metavar="URL", help="assert the installed build and anchor it to this archive URL")
-    ap.add_argument("--no-install", action="store_true", help="build and verify only")
-    ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
-    ap.add_argument("--seed-apk", action="append", default=[], help="read the seed from local split APK(s), not adb")
-    ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"))
-    ap.add_argument("--identity", default=os.environ.get("APKPATCH_AGE_KEY")
-                    or os.path.expanduser("~/.config/apkdelta/age-key.txt"),
-                    help="age identity for encrypted patches (default: %(default)s)")
-    ap.add_argument("--patches", default=os.path.expanduser("~/dev/apkdelta/patches"), help=argparse.SUPPRESS)
-    ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
-    ap.add_argument("--version", action="version", version=f"apkpatch {APP_VERSION} ({REVISION_DATE})")
-    a = ap.parse_args(argv)
-    log(f"apkpatch {APP_VERSION} ({REVISION_DATE})")
-    rates = ad.Rates(a.dir)
-    if not a.patch and not a.repo:
-        ap.error("give a PATCH file or --repo")
-
-    if a.set_anchor:
-        if not a.repo:
-            ap.error("--set-anchor needs --repo")
-        adb = ad.Adb(a.serial)
-        if not confirm(f"Set the {a.app} anchor on {a.repo} to the installed build at {a.set_anchor}?"):
-            return 0
-        set_anchor(adb, "org.mozilla.fenix", a.repo, a.app, a.set_anchor)
-        return 0
-
-    banner("Preflight")
+def load(path, identity):
+    """Decrypt (.age) and open a patch, check its format and this Python's zlib. The caller prompts."""
     if not shutil.which("zstd"):
         raise Fail("zstd not found (pkg install zstd)", 2)
-    adb = None
-    if a.repo:
-        keepalive(a.repo, a.app)
-    path = a.patch
-    if not path:
-        adb = ad.Adb(a.serial)
-        vc = installed_version(adb, "org.mozilla.fenix")
-        log(f"  installed versionCode: {vc}")
-        rel = find_patch(a.api, a.repo, a.app, vc)
-        if not rel:
-            log(f"  no staged patch from versionCode {vc} on {a.repo}. Either you are on the newest build, or "
-                f"the anchor is another build; after a manual update run --set-anchor URL")
-            return 0
-        log(f"  staged patch: {rel['tag']} ({mb(rel['size'])})")
-        question = f"Download {rel['name']} ({mb(rel['size'])}, resumable) to {a.patches}?"
-        if rel["full"]:
-            log(f"  bandwidth : {ad.savings(rel['size'], rel['full'])}")
-            r, src = rates.current()
-            log(f"  link      : download {ad.rate(r['bw_Bps'])} ({src['bw_Bps']}), "
-                f"rebuild {ad.rate(r['rebuild_Bps'])} ({src['rebuild_Bps']})")
-            worth, reason = ad.patch_verdict(rel["size"], rel["full"], r)
-            if worth:
-                log(f"  verdict   : patch {reason}")
-            else:
-                warn(f"a full download looks cheaper: {reason}. apkpatch has no full-download path; "
-                     f"declining leaves the update to a manual install of the target build")
-                question = f"Download the patch anyway? {question}"
-        if not confirm(question):
-            return 0
-        path = fetch_patch(rel, a.patches, rates)
     enc = None
     if path.endswith(".age"):
-        enc, path = path, decrypt(path, a.identity)
-
+        enc, path = path, decrypt(path, identity)
     t = tarfile.open(path, "r:")
     man = json.loads(lzma.decompress(t.extractfile("manifest.json.xz").read()))
     if man.get("format") != 1:
         raise Fail(f"unsupported patch format {man.get('format')}", 2)
-    tg, pkg, app = man["target"], man["package"], man.get("app") or a.app
+    tg = man["target"]
     log(f"  patch : {path} ({mb(os.path.getsize(path))})")
-    log(f"  seed  : {pkg} versionCode {man['seed']['versionCode']}")
+    log(f"  seed  : {man['package']} versionCode {man['seed']['versionCode']}")
     log(f"  target: versionCode {tg['versionCode']}, {tg['name']} ({mb(tg['size'])}), build {tg['tag']}")
     log(f"  bandwidth: {ad.savings(os.path.getsize(enc or path), tg['size'])} (patch vs full APK)")
     zlib_selftest(man["zlib_selftest"])
+    return types.SimpleNamespace(path=path, enc=enc, t=t, man=man, tg=tg, pkg=man["package"], app=man.get("app"))
 
-    outdir = os.path.join(a.dir, app, tg["tag"])
+
+def prepare(p, adb, seed_apks, root, no_install, app=None):
+    """Checks before a rebuild: the installed seed's versionCode and certificate (unless --seed-apk with
+    --no-install), free space. Returns the plan, or None when the target is already installed."""
+    app = p.app or app or "patch"
+    tg = p.tg
+    outdir = os.path.join(root, app, tg["tag"])
     os.makedirs(outdir, exist_ok=True)
-    final, part, tmp = os.path.join(outdir, tg["name"]), os.path.join(outdir, tg["name"] + ".part"), \
-        os.path.join(outdir, ".apkpatch-tmp")
-
+    final = os.path.join(outdir, tg["name"])
     paths = []
-    if not a.no_install or not a.seed_apk:
-        adb = adb or ad.Adb(a.serial)
-        vc = installed_version(adb, pkg)
+    if not no_install or not seed_apks:
+        if adb is None:
+            raise Fail("no adb device: the installed app is the seed (or pass --seed-apk with --no-install)", 2)
+        vc = installed_version(adb, p.pkg)
         log(f"  installed versionCode: {vc}")
         if vc == tg["versionCode"]:
             log("  target version already installed")
-            if a.repo and confirm(f"Assert it and move the {app} anchor on {a.repo}?"):
-                set_anchor(adb, pkg, a.repo, app, tg["url"], tg["sha256"], tg["versionCode"])
-            return 0
-        if vc != man["seed"]["versionCode"]:
-            raise Fail(f"installed versionCode {vc} is not this patch's seed ({man['seed']['versionCode']})", 2)
-        paths = [l.strip()[8:] for l in adb.text(f"pm path {pkg}").splitlines() if l.strip().startswith("package:")]
-        base = next(p for p in paths if p.endswith("/base.apk"))
+            return None
+        if vc != p.man["seed"]["versionCode"]:
+            raise Fail(f"installed versionCode {vc} is not this patch's seed ({p.man['seed']['versionCode']})", 2)
+        paths = [l.strip()[8:] for l in adb.text(f"pm path {p.pkg}").splitlines() if l.strip().startswith("package:")]
+        base = next(x for x in paths if x.endswith("/base.apk"))
         bs = ad.Seed(base, adb)
-        be, bcd, bre = ad.parse_zip(bs, bs.size)
-        certs = ad.signer_certs(bs, be, bcd, bre)
+        certs = ad.signer_certs(bs, *ad.parse_zip(bs, bs.size))
         ad.show_certs(certs)
         if tg["cert_sha256"] not in certs:
             raise Fail("the installed app is signed with a different certificate than the target, so Android "
                        "would refuse this update (it would need an uninstall, which deletes the app's data)", 2)
         log("  certificate matches the target's")
-    seeds = SeedIndex([LocalSeed(p) for p in a.seed_apk] if a.seed_apk else [ad.Seed(p, adb) for p in paths])
-
+    seeds = SeedIndex([LocalSeed(x) for x in seed_apks] if seed_apks else [ad.Seed(x, adb) for x in paths])
     done = os.path.exists(final) and ad.verify(final, tg["size"], tg["sha256"])
-    big = max([e["size"] + e["seed_size"] for e in man["plan"] if e.get("src") == "big"] or [0])
-    s = man["sizes"]
+    big = max([e["size"] + e["seed_size"] for e in p.man["plan"] if e.get("src") == "big"] or [0])
+    s = p.man["sizes"]
     need = 0 if done else tg["size"] + big + s["small_old"] + s["small_new"] + s["new"] + s["meta"] + MARGIN
     banner("Plan")
     log(f"  output : {final}" + ("  (already built and verified)" if done else ""))
     log(f"  disk   : need {mb(need)} (incl. 64 MB margin), free {mb(free_bytes(outdir))}")
     if need > free_bytes(outdir):
         raise Fail("not enough free space", 2)
-    steps = [] if done else ["read the installed app's files" + ("" if a.seed_apk else " over adb"),
+    steps = [] if done else ["read the installed app's files" + ("" if seed_apks else " over adb"),
                              "rebuild the target APK"]
-    if not a.no_install:
-        steps.append("install it")
-        if a.repo:
-            steps.append(f"assert the install and move the {app} anchor on {a.repo}")
-    if not confirm(", ".join(steps).capitalize() + "?"):
-        log("  declined; nothing changed")
-        return 0
+    return types.SimpleNamespace(final=final, part=final + ".part", tmp=os.path.join(outdir, ".apkpatch-tmp"),
+                                 seeds=seeds, done=done, steps=steps)
 
-    if not done:
-        shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(tmp)
+
+def execute(p, pl, adb, no_install, rates):
+    """Rebuild (unless already built), verify, and install unless no_install. Returns the APK path."""
+    tg = p.tg
+    if not pl.done:
+        shutil.rmtree(pl.tmp, ignore_errors=True)
+        os.makedirs(pl.tmp)
         t0 = time.monotonic()
         try:
-            stats = build(t, man, seeds, part, tmp)
+            stats = build(p.t, p.man, pl.seeds, pl.part, pl.tmp)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(pl.tmp, ignore_errors=True)
         rates.update({"rebuild_Bps": tg["size"] / max(time.monotonic() - t0, 1e-3)})
         banner("Verify")
-        if not ad.verify(part, tg["size"], tg["sha256"]):
-            os.remove(part)
+        if not ad.verify(pl.part, tg["size"], tg["sha256"]):
+            os.remove(pl.part)
             raise Fail("rebuilt APK does not match the target SHA-256; removed it", 4)
-        os.replace(part, final)
-        with open(final + ".sha256", "w") as f:
+        os.replace(pl.part, pl.final)
+        with open(pl.final + ".sha256", "w") as f:
             f.write(f"{tg['sha256']} {tg['size']}\n")
         log(f"  OK sha256 {tg['sha256']}")
-        log(f"  {final}")
-        used = os.path.getsize(enc or path) + stats.get("fetched", 0)
+        log(f"  {pl.final}")
+        used = os.path.getsize(p.enc or p.path) + stats.get("fetched", 0)
         log(f"  bandwidth: {ad.savings(used, tg['size'])} (patch"
             + (f" + {mb(stats['fetched'])} fetched by range" if stats.get("fetched") else "") + ")")
-    if a.no_install:
-        return 0
-    rc = ad.install(types.SimpleNamespace(serial=adb.serial), pkg, final)
-    if rc not in (None, 0):
-        return 1
-    if a.repo:
-        set_anchor(adb, pkg, a.repo, app, tg["url"], tg["sha256"], tg["versionCode"])
-    if confirm(f"Delete the built APK ({mb(tg['size'])}) and the patch file to free space?"):
-        for p in (final, final + ".sha256", path, *([enc] if enc else [])):
-            os.remove(p)
-            log(f"  removed {p}")
-    return 0
+    if not no_install:
+        ad.install(types.SimpleNamespace(serial=adb.serial), p.pkg, pl.final)
+    return pl.final
+
+
+def cleanup_files(p, final):
+    """What a finished patch update leaves behind: the built APK and the patch file(s)."""
+    return [final, final + ".sha256", p.path, *([p.enc] if p.enc else [])]
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Fail as e:
-        log(ad.colored(f"  error: {e}", "31"))
-        sys.exit(e.code)
-    except KeyboardInterrupt:
-        log("\n  interrupted; rerun to continue")
-        sys.exit(130)
+    sys.exit("apkpatch.py is the patch engine of apd; run apd.py (the apd fish function)")

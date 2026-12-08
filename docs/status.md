@@ -1,11 +1,11 @@
-# Status — 2026-12-08T10:14Z
+# Status — 2026-12-08T10:55Z
 
 ## UNVERIFIED claims
-- `apkdelta --check` (0.5.0) on the tablet (local tests only): `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb), the `dumpsys package | grep` versionName/versionCode parse on Android 10, and the fenix-nightly patch check against koedx/apkdelta-patches (repo not created yet: until then that app's check fails with a GitHub 404 and the exit code is 3).
+- apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; `check`'s `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb) and the `dumpsys package | grep` versionName/versionCode parse on Android 10; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3); `apd apply` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.
 - Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
-- apkpatch on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
+- The patch engine on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
@@ -54,6 +54,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
 - apkpatch 0.4.0 encryption: 58 local tests pass (encrypted round trip, wrong or missing identity, refusal without a recipient, neutral notes).
+- apd 0.6.0 (one command with verbs): 86 local tests pass, including batch update (one prompt, a failing app does not stop the others, one cleanup prompt across apps), a patches app updated end to end (mkpatch patch served by the mock GitHub, rebuilt byte-exact over the fake adb, installed, anchor call), `apd apply` plain and encrypted, and an app named `check`.
 - 0.5.0 `--check`: 76 local tests pass (update, up to date with no range request, hashing fallback, unknown build, not installed, no adb, cached, recorded delta failure, error precedence, all apps by default, patches app: staged, current, anchored elsewhere, refused by `apkdelta <app>`).
 - 0.4.0 / 0.3.0 worth-it gate: 53 local tests pass (cost model, coalescing, rates file, forced and refused deltas in the mock flow).
 
@@ -66,20 +67,22 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 ## Known issues
 - After a seed failure rolls the partial back, `.part.json` keeps `seed: true` even when no seed bytes remain (found by reading the code). If a later run's verification of that partial failed, state.json would blame seed bytes. Not fixed.
 
-## Tablet test plan (parity with filen_delta)
-1. `apkdelta filen --dry-run`
-2. With run 6 installed and an empty cache, `apkdelta filen apk-7153fce-run6`: delta from the same version, about 0.1 MB to fetch. Covers delta, progress bar, verify, install.
+## Tablet test plan (parity with filen_delta; apd verbs since 0.6.0)
+1. `apd install filen --dry-run`
+2. With run 6 installed and an empty cache, `apd install filen apk-7153fce-run6`: delta from the same version, about 0.1 MB to fetch. Covers delta, progress bar, verify, install.
 3. Rerun the same command with the network off: cached install.
-4. Full download and resume (154 MB): `apkdelta filen <tag> --full --no-install` on an uncached tag, Ctrl-C partway, rerun.
+4. Full download and resume (154 MB): `apd install filen <tag> --full --no-install` on an uncached tag, Ctrl-C partway, rerun.
 5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
-6. Worth-it gate (0.4.0): `apkdelta filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apkdelta filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
-7. Check (0.5.0): `apkdelta --check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apkdelta --check amvc` with the device unplugged from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
+6. Worth-it gate (0.4.0): `apd install filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apd install filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
+7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
+8. Batch (0.6.0): with two apps behind, `apd update --dry-run`, then `apd update`: one prompt, both installed, then one cleanup prompt.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
 2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01).
 3. DONE (local tests; tablet run is test 7): `apkdelta --check [app ...]` in apkdelta 0.5.0 (2026-12-08T10:05Z, decisions.md).
-4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by apkpatch).
-5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; link `apkpatch.fish`; apply the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted) with `--repo koedx/apkdelta-patches`; verify the first CI patch; run a real delta with the dd seed reader; tablet test 7 (`--check`); then merge `patches` into `main` and record the tablet tests above.
-6. apkpatch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier; tests in the workspace, then apply time and RAM on the tablet. — Sonnet
+3a. DONE (local tests; tablet runs are tests 1-8): one command `apd` with verbs replaces `apkdelta` and `apkpatch` (apd 0.6.0, 2026-12-08T10:55Z, decisions.md).
+4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by `apd apply` or `apd anchor`).
+5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; replace the `apkdelta.fish` and `apkpatch.fish` links with `apd.fish`; `apd apply` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd update fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7 and 8; then merge `patches` into `main` and record the tablet tests above.
+6. Patch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus

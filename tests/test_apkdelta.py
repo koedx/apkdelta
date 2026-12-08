@@ -8,9 +8,9 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-spec = importlib.util.spec_from_file_location("apkdelta", os.path.join(ROOT, "apkdelta.py"))
-ad = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ad)
+sys.path.insert(0, ROOT)
+import apd  # noqa: E402
+ad = apd.ad
 
 PKG = "com.example.app"
 # Flow tests pin the cost model to a slow link so the loopback server never flips a delta to full.
@@ -219,10 +219,10 @@ class Base(unittest.TestCase):
             if private is not None:
                 f.write(f"private = {'true' if private else 'false'}\n")
 
-    def go(self, *args, answers="y\ny\n", env=None):
+    def go(self, *args, answers="y\ny\n", env=None, verb="install", apps=("ex",)):
         out, err = io.StringIO(), io.StringIO()
         e = {**self.env, **(env or {})}
-        argv = ["ex", *args, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
+        argv = [verb, *apps, *args, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
         which = ad.shutil.which
         no_gh = lambda name, *a, **k: None if name == "gh" else which(name, *a, **k)
         with mock.patch.dict(os.environ, e), mock.patch.object(sys, "stdin", io.StringIO(answers)), \
@@ -233,14 +233,14 @@ class Base(unittest.TestCase):
             for name in ad.TOKEN_ENV:
                 if name not in (env or {}):
                     os.environ.pop(name, None)
-            rc = ad.main(argv)
+            rc = apd.main(argv)
         self.out, self.log = out.getvalue(), err.getvalue()
         return rc
 
     def check(self, *names, env=None):
-        """apkdelta --check NAMES; returns the exit code, sets self.out and self.log. Answers nothing."""
+        """apd check NAMES; returns the exit code, sets self.out and self.log. Answers nothing."""
         out, err = io.StringIO(), io.StringIO()
-        argv = ["--check", *names, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
+        argv = ["check", *names, "--dir", self.cache, "--apps", self.apps, "--api", self.hub.url]
         which = ad.shutil.which
         no_gh = lambda name, *a, **k: None if name == "gh" else which(name, *a, **k)
         with mock.patch.dict(os.environ, {**self.env, **(env or {})}), \
@@ -251,7 +251,7 @@ class Base(unittest.TestCase):
             os.environ.pop("ANDROID_SERIAL", None)
             for name in ad.TOKEN_ENV:
                 os.environ.pop(name, None)
-            rc = ad.main(argv)
+            rc = apd.main(argv)
         self.out, self.log = out.getvalue(), err.getvalue()
         self.assertNotIn("[y/N]", self.log)
         return rc
@@ -726,7 +726,7 @@ class Check(Base):
         self.assertEqual(self.out, "ex\n")
         self.assertIn("installed = release v1 (1 release behind)", self.log)
         self.assertIn("status    : update available", self.log)
-        self.assertIn("transfer  : delta", self.log)
+        self.assertIn("mode      : delta", self.log)
         self.assertRegex(self.log, r"ex\s+update\s+v1 -> v2\s+delta")
         self.assertFalse(os.path.exists(self.final))           # nothing downloaded or written
         self.assertFalse(os.path.exists(self.final + ".part"))
@@ -755,7 +755,7 @@ class Check(Base):
     def test_not_installed_is_not_an_update(self):
         self.assertEqual(self.check("ex", env={"FAKE_INSTALLED": ""}), 0, self.log)
         self.assertIn("status    : not installed", self.log)
-        self.assertIn("transfer  : full download", self.log)
+        self.assertIn("mode      : full download", self.log)
 
     def test_no_adb_device(self):
         self.assertEqual(self.check("ex", env={"FAKE_DEVICES": ""}), 0, self.log)
@@ -790,7 +790,7 @@ class Check(Base):
         self.patch_app(("fx-7-to-9", 3000, 100_000))
         self.assertEqual(self.check("fx"), 100, self.log)
         self.assertIn("versionCode 7 -> 9", self.log)
-        self.assertIn("apkpatch --repo o/p --app fx", self.log)
+        self.assertIn("run       : apd update fx", self.log)
         self.assertIn("verdict   : patch saves", self.log)
         self.assertRegex(self.log, r"fx\s+update\s+7 -> 9\s+patch 0.0 MB of 0.1 MB")
 
@@ -802,18 +802,16 @@ class Check(Base):
     def test_patch_app_anchored_elsewhere(self):
         self.patch_app(("fx-3-to-5", 3000, 100_000))
         self.assertEqual(self.check("fx"), 0, self.log)
-        self.assertIn("apkpatch --set-anchor", self.log)
+        self.assertIn("apd anchor fx URL", self.log)
         self.assertRegex(self.log, r"fx\s+unknown\s+7\s+staged patch starts at 3")
 
-    def test_patch_app_is_not_installed_by_apkdelta(self):
+    def test_patch_app_has_no_install_verb(self):
         self.patch_app()
-        with open(os.path.join(self.apps, "fx.toml")) as f:
-            self.assertIn("patches", f.read())
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = ad.main(["fx", "--apps", self.apps, "--dir", self.cache])
+            rc = apd.main(["install", "fx", "--apps", self.apps, "--dir", self.cache])
         self.assertEqual(rc, 2)
-        self.assertIn("apkpatch --repo o/p --app fx", err.getvalue())
+        self.assertIn("apd update fx", err.getvalue())
 
     def test_patch_config_rejects_release_keys(self):
         with open(os.path.join(self.apps, "fx.toml"), "w") as f:
@@ -821,11 +819,113 @@ class Check(Base):
         with self.assertRaises(ad.Fail):
             ad.load_config(self.apps, "fx")
 
-    def test_several_apps_need_check(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            ad.parse_args(["ex", "v2", "more"])
-        a = ad.parse_args(["--check", "ex", "fx"])
-        self.assertEqual((a.names, a.app, a.tag), (["ex", "fx"], None, None))
+    def test_verbs(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            for bad in (["ex"], ["install", "ex", "v2", "more"], ["install"], ["check", "--dry-run"]):
+                with self.assertRaises(SystemExit):
+                    apd.parse_args(bad)
+        self.assertEqual(apd.parse_args(["check", "ex", "fx"]).names, ["ex", "fx"])
+        self.assertEqual(apd.parse_args(["update"]).names, [])
+        a = apd.parse_args(["install", "ex", "v2", "--dry-run"])
+        self.assertEqual((a.app, a.tag, a.dry_run, a.full), ("ex", "v2", True, False))
+
+    def test_app_named_like_a_verb(self):
+        os.rename(os.path.join(self.apps, "ex.toml"), os.path.join(self.apps, "check.toml"))
+        self.assertEqual(self.check("check"), 100, self.log)
+        self.assertEqual(self.out, "check\n")
+
+
+class Update(Base):
+    """apd update: survey every app, one prompt for the batch, then a cleanup prompt."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub.add("v1", self.v1, published="2025-12-01T00:00:00Z")
+        self.hub.add("v2", self.v2, published="2026-01-01T00:00:00Z")
+        shutil.copy(os.path.join(self.apps, "ex.toml"), os.path.join(self.apps, "ex2.toml"))
+
+    def test_batch_one_prompt_installs_each(self):
+        self.ok(verb="update", apps=(), answers="y\n")
+        self.assertEqual(self.log.count("[y/N]"), 1)
+        self.assertIn("Update 2 apps as listed?", self.log)
+        final2 = os.path.join(self.cache, "ex2", "v2", "App-armv7.apk")
+        self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}", f"emulator-5554 -r {final2}"])
+        self.assertEqual(self.out.split(), [self.final, final2])
+
+    def test_declined_batch_changes_nothing(self):
+        self.ok(verb="update", answers="n\n")
+        self.assertEqual(self.installs(), [])
+        self.assertFalse(os.path.exists(self.final))
+
+    def test_dry_run_asks_nothing(self):
+        self.ok("--dry-run", verb="update", answers="")
+        self.assertNotIn("[y/N]", self.log)
+        self.assertIn("--dry-run: stopping", self.log)
+
+    def test_up_to_date_has_nothing_to_do(self):
+        self.ok(verb="update", answers="", env={"FAKE_INSTALLED": os.path.join(self.tmp, "v2.apk")})
+        self.assertIn("nothing to do", self.log)
+        self.assertEqual(self.installs(), [])
+
+    def test_not_installed_is_left_to_install(self):
+        self.ok(verb="update", answers="", env={"FAKE_INSTALLED": ""})
+        self.assertIn("apd install ex", self.log)
+        self.assertEqual(self.installs(), [])
+
+    def test_one_failure_does_not_stop_the_batch(self):
+        with open(os.path.join(self.apps, "ex2.toml"), "a") as f:
+            f.write("bogus = 1\n")
+        rc = self.go(verb="update", apps=(), answers="y\n")
+        self.assertEqual(rc, 2, self.log)
+        self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}"])
+        self.assertEqual(self.log.count("[y/N]"), 1)
+        self.assertEqual(self.out.strip(), self.final)
+
+    def test_cleanup_prompt_covers_every_app(self):
+        for app in ("ex", "ex2"):
+            d = os.path.join(self.cache, app, "v0")
+            os.makedirs(d)
+            with open(os.path.join(d, "App-armv7.apk"), "wb") as f:
+                f.write(b"old")
+            os.utime(os.path.join(d, "App-armv7.apk"), (1, 1))
+        self.ok(verb="update", apps=(), answers="y\ny\n")
+        self.assertEqual(self.log.count("[y/N]"), 2)
+        self.assertIn("Delete these older cached and used files", self.log)
+        for app in ("ex", "ex2"):
+            self.assertFalse(os.path.exists(os.path.join(self.cache, app, "v0")))
+
+    def test_patch_app_without_gh_or_patch_is_reported(self):
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\n')
+        self.ok(verb="update", apps=("fx",), answers="")
+        self.assertIn("nothing staged", self.log)
+        self.assertEqual(self.installs(), [])
+
+    @unittest.skipUnless(shutil.which("zstd"), "zstd CLI needed")
+    def test_patch_app_full_update(self):
+        sys.path.insert(0, os.path.join(ROOT, "patchgen"))
+        import mkpatch
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\n')
+        patch = os.path.join(self.tmp, "fx-7-to-9.apkpatch")
+        fp = hashlib.sha256(self.cert).hexdigest()
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {"APKPATCH_ALLOW_ANY_ZLIB": "1"}):
+            mkpatch.make(os.path.join(self.tmp, "v1.apk"), os.path.join(self.tmp, "v2.apk"), patch, "fx",
+                         self.hub.url + "/dl/v2/App-armv7.apk", "b9", 7, 9, fp, PKG, level="-3")
+        self.hub.add("fx-7-to-9", self.read(patch), name="fx-7-to-9.apkpatch")
+        self.hub.releases[-1]["body"] = f"target-size: {len(self.v2)}\n"
+        anchors = []
+        with mock.patch.object(apd.ap, "keepalive", lambda *a: None), \
+                mock.patch.object(apd.ap, "set_anchor", lambda *a: anchors.append(a)), \
+                mock.patch.dict(os.environ, {"APKPATCH_ALLOW_ANY_ZLIB": "1"}):
+            self.ok("--patches", os.path.join(self.tmp, "patches"), verb="update", apps=("fx",), answers="y\nn\n")
+        built = os.path.join(self.cache, "fx", "b9", "App-armv7.apk")
+        self.assertEqual(self.read(built), self.v2)
+        self.assertEqual(self.installs(), [f"emulator-5554 -r {built}"])
+        self.assertEqual(len(anchors), 1)
+        self.assertEqual(anchors[0][2:5], ("o/p", "fx", self.hub.url + "/dl/v2/App-armv7.apk"))
+        self.assertEqual(self.log.count("[y/N]"), 2)          # the batch, then the leftover patch files
+        self.assertTrue(os.path.exists(built))                  # cleanup declined
 
 
 if __name__ == "__main__":

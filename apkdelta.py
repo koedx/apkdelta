@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""apkdelta - install or update an APK from a GitHub release over a constrained connection.
+"""apkdelta - the range-delta engine of apd (koedx/apkdelta), plus what apd's verbs share: config,
+GitHub releases, adb, rates and the worth-it gate, cache, transfer, install. The command line is apd.py.
 
 An update is rebuilt from the installed APK (the "seed", read through adb exec-out) plus single-range
 fetches of what changed, then verified against the release asset's SHA-256 digest. Design: docs/design.md.
-
-Logs go to stderr. The only stdout output is the path of a verified APK (with --check: the names of apps
-that have an update, one per line).
-Exit codes: 0 ok (including a declined prompt), 1 install failed, 2 preflight/usage, 3 network,
-4 verification failed, 100 --check found an update, 130 interrupted.
+Logs go to stderr.
 """
-import argparse, datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
+import datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
 import statistics, subprocess, sys, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
@@ -18,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 REVISION_DATE = "2026-12-08"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -37,7 +34,7 @@ CHUNK = 1 << 20
 SEED_BS = 65536             # dd block size for seed reads; skip= seeks, so a read costs the same at any offset
 MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
 GIB = 1 << 30
-AGENT = f"apkdelta/{APP_VERSION}"
+AGENT = f"apd/{APP_VERSION}"
 LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")
 NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
 
@@ -151,6 +148,7 @@ def load_config(apps_dir, app):
         raise Fail(f"{path}: {e}", 2)
     if "patches" in cfg:
         return _patch_config(path, cfg)
+
     cfg["kind"] = "release"
     unknown = set(cfg) - {"repo", "asset", "package", "latest", "private", "kind"}
     if unknown:
@@ -1232,8 +1230,8 @@ def install(a, pkg, apk):
 CACHE_SUFFIXES = (".apk", ".apk.sha256", ".part", ".part.json", ".sha256")
 
 
-def prune(appdir, current):
-    """Offer to delete cached APKs (and leftover partials) older than the one just installed."""
+def prune_candidates(appdir, current):
+    """Cached files (and leftover partials) in tag directories older than `current`, by file time."""
     keep = os.path.dirname(current)
     cutoff = os.path.getmtime(current)
     old = []
@@ -1244,26 +1242,31 @@ def prune(appdir, current):
         files = [os.path.join(full, f) for f in sorted(os.listdir(full))]
         files = [f for f in files if os.path.isfile(f) and f.endswith(CACHE_SUFFIXES)]
         if files and max(map(os.path.getmtime, files)) < cutoff:
-            old.append((full, files))
-    if not old:
-        log("\n  no older cached APKs to prune")
-        return
-    banner("Older cached files")
+            old += files
+    return old
+
+
+def delete_files(files, title, question):
+    """List files with sizes under a banner, ask once, delete them and any directory left empty."""
+    files = [f for f in files if os.path.isfile(f)]
+    if not files:
+        return False
+    banner(title)
     total = 0
-    for _, files in old:
-        for f in files:
-            total += os.path.getsize(f)
-            log(f"  {mb(os.path.getsize(f)):>10}  {f}")
-    if not confirm(f"Delete these older cached files ({mb(total)})?"):
+    for f in files:
+        total += os.path.getsize(f)
+        log(f"  {mb(os.path.getsize(f)):>10}  {f}")
+    if not confirm(f"{question} ({mb(total)})?"):
         log("  kept")
-        return
-    for d, files in old:
-        for f in files:
-            os.remove(f)
-            log(f"  removed {f}")
-        if not os.listdir(d):
+        return False
+    for f in files:
+        os.remove(f)
+        log(f"  removed {f}")
+    for d in sorted({os.path.dirname(f) for f in files}, reverse=True):
+        if os.path.isdir(d) and not os.listdir(d):
             os.rmdir(d)
             log(f"  removed directory {d}")
+    return True
 
 
 # ---------------------------------------------------------------- delta or full
@@ -1324,18 +1327,7 @@ def decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=Fal
     return segs, why, new
 
 
-# ---------------------------------------------------------------- check (no prompts)
-
-UPDATES = ("update", "differs")         # statuses that count as an update (exit 100)
-STATUS_TEXT = {
-    "current": "up to date",
-    "update": "update available",
-    "differs": "update available (installed build is not one of the recent releases)",
-    "absent": "not installed",
-    "unknown": "unknown",
-    "error": "check failed",
-}
-
+# ---------------------------------------------------------------- installed build
 
 def installed_info(adb, pkg):
     """dict(path, size, name, code) of the installed base.apk, or None if the package is not installed."""
@@ -1362,397 +1354,5 @@ def installed_sha(adb, inst):
     return inst["sha"]
 
 
-def show_installed(inst):
-    v = f"{inst['name'] or '?'} (versionCode {inst['code'] if inst['code'] is not None else '?'})"
-    log(f"  installed : {v}, base.apk {mb(inst['size'])}")
-    return v
-
-
-def check_release(a, name, cfg, adb, rates):
-    row = dict(app=name, status="unknown", installed="", latest="", transfer="")
-    pkg = cfg["package"]
-    appdir = os.path.join(os.path.abspath(a.dir), name)
-    token = github_token() if cfg["private"] else None
-    log(f"  {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
-
-    inst = None
-    if adb:
-        inst = installed_info(adb, pkg)
-        if inst:
-            row["installed"] = show_installed(inst)
-        else:
-            log(f"  installed : no ({pkg} is not installed)")
-            row["status"], row["installed"] = "absent", "-"
-
-    ranked = ranked_releases(a.api, cfg, token)
-    good = []
-    for tag, asset in ranked:
-        if DIGEST.fullmatch(asset.get("digest") or ""):
-            good.append(describe(tag, asset, cfg["private"]))
-        elif not good:
-            warn(f"skipping {clean(tag)}: its asset has no SHA-256 digest")
-    if not good:
-        raise Fail(f"no release with a SHA-256-verifiable asset matching {cfg['asset']!r}", 3)
-    rel = good[0]
-    row["latest"] = clean(rel["tag"])
-    log(f"  latest    : {clean(rel['tag'])} by rule '{cfg['latest']}': {clean(rel['name'])}, {mb(rel['size'])}")
-
-    if inst:
-        same = [r for r in good if r["size"] == inst["size"]]
-        hit = next((r for r in same if r["sha"] == installed_sha(adb, inst)), None) if same else None
-        if hit is rel:
-            row["status"], row["installed"] = "current", clean(rel["tag"])
-        elif hit:
-            row["status"], row["installed"] = "update", clean(hit["tag"])
-            behind = good.index(hit)
-            log(f"  installed = release {clean(hit['tag'])} ({behind} release{'s' if behind != 1 else ''} behind)")
-        else:
-            row["status"] = "differs"
-            log(f"  installed base.apk matches none of the {len(good)} recent release(s) by size and SHA-256")
-    log(f"  status    : {STATUS_TEXT[row['status']]}")
-    if row["status"] == "current":
-        return row
-
-    cached = cached_apk(appdir, rel["tag"], cfg["asset"])
-    if cached and cached["sha"] == rel["sha"]:
-        row["transfer"] = "cached: install needs no download"
-        log(f"  transfer  : {row['transfer']} ({cached['path']})")
-        log(f"  run       : apkdelta {name} {clean(rel['tag'])}")
-        return row
-    final = os.path.join(tag_dir(appdir, rel["tag"]), rel["name"])
-    part, remote, ctx = Partial(final, rel), Remote(rel["url"], token), {}
-    try:
-        segs, why, _ = decide(a, rel, remote, adb, inst and inst["path"], part, DeltaState(appdir), rates, ctx)
-    finally:
-        rates.learn(remote, ctx.get("seed"))
-    left = rel["size"] - part.have
-    if segs:
-        todo = trim(segs, part.have)
-        fetch = sum(e - s for k, s, e, _ in todo if k == "fetch")
-        nreq = sum(k == "fetch" for k, *_ in todo)
-        row["transfer"] = f"delta {mb(fetch)} of {mb(rel['size'])}"
-        log(f"  transfer  : delta, {mb(fetch)} in {nreq} range request(s), {mb(left - fetch)} from the installed APK")
-    else:
-        fetch = left
-        row["transfer"] = f"full {mb(fetch)}"
-        log(f"  transfer  : full download of {mb(fetch)} ({why})")
-    if part.have:
-        log(f"  resume    : {mb(part.have)} already in {part.path}")
-    log(f"  bandwidth : {savings(fetch, rel['size'])}")
-    log(f"  run       : apkdelta {name}")
-    return row
-
-
-def check_patch(a, name, cfg, adb, rates):
-    row = dict(app=name, status="unknown", installed="", latest="", transfer="")
-    pkg, repo = cfg["package"], cfg["patches"]
-    log(f"  patches from {repo}  package {pkg}")
-    vc = None
-    if adb:
-        inst = installed_info(adb, pkg)
-        if not inst:
-            log(f"  installed : no ({pkg} is not installed)")
-            row["status"], row["installed"] = "absent", "-"
-            log(f"  status    : {STATUS_TEXT['absent']}; install the build to anchor by hand (apkpatch --set-anchor)")
-            return row
-        show_installed(inst)
-        vc = inst["code"]
-        if vc is None:
-            raise Fail(f"could not read the versionCode of {pkg}", 2)
-        row["installed"] = str(vc)
-    series = patch_series(a.api, repo, name)
-    if series:
-        row["latest"] = str(series[0]["dst"])
-        log(f"  staged    : " + ", ".join(clean(r["tag"]) for r in series))
-    else:
-        log(f"  staged    : none on {repo}")
-    staged = next((r for r in series if r["src"] == vc), None) if vc is not None else None
-    if staged:
-        row["status"], row["latest"] = "update", str(staged["dst"])
-        log(f"  status    : {STATUS_TEXT['update']}: versionCode {vc} -> {staged['dst']}")
-        row["transfer"] = f"patch {mb(staged['size'])}" + (f" of {mb(staged['full'])}" if staged["full"] else "")
-        log(f"  transfer  : patch {mb(staged['size'])} ({clean(staged['name'])}), then a rebuild on the device")
-        if staged["full"]:
-            log(f"  bandwidth : {savings(staged['size'], staged['full'])}")
-            worth, reason = patch_verdict(staged["size"], staged["full"], rates.current()[0])
-            log(f"  verdict   : {'patch' if worth else 'a full download looks cheaper:'} {reason}")
-            if not worth:
-                row["transfer"] += " (full looks cheaper)"
-        log(f"  run       : apkpatch --repo {repo} --app {name}")
-    elif vc is None:
-        log("  status    : unknown (no adb device to read the installed versionCode)")
-    elif any(r["dst"] == vc for r in series):
-        row["status"] = "current"
-        log(f"  status    : {STATUS_TEXT['current']} (the staged patch's target is installed)")
-    elif series:
-        row["note"] = f"staged patch starts at {series[0]['src']}"
-        log(f"  status    : unknown: the staged patch starts at versionCode {series[0]['src']}, not the installed "
-            f"{vc}; after a manual update, anchor it with apkpatch --set-anchor URL")
-    else:
-        log("  status    : unknown: nothing staged (up to date, or the workflow has not run)")
-    return row
-
-
-def check(a, rates):
-    """Report installed vs latest for each app, with what an update would download. No prompts, no
-    downloads beyond planning. Exit: the first error's code if any check failed, else 100 if any app has
-    an update, else 0. stdout: the names of apps with an update, one per line."""
-    names = a.names or list_apps(a.apps)
-    if not names:
-        log(f"no configured apps in {a.apps}")
-        return 2
-    banner("Device")
-    try:
-        adb = Adb(a.serial)
-    except SeedFail as e:
-        adb = None
-        warn(f"installed state unknown: {e}")
-    rows = []
-    for name in names:
-        banner(f"Check {clean(name)}")
-        try:
-            cfg = load_config(a.apps, name)
-            rows.append((check_patch if cfg["kind"] == "patch" else check_release)(a, name, cfg, adb, rates))
-        except Fail as e:
-            log(colored(f"  error: {e}", "31"))
-            rows.append(dict(app=name, status="error", installed="", latest="", transfer=str(e), code=e.code))
-    banner(f"Summary {utcnow()}")
-    w = max(len(r["app"]) for r in rows)
-    for r in rows:
-        ver = f"{r['installed']} -> {r['latest']}" if r["status"] in UPDATES else (r["installed"] or r["latest"])
-        extra = r["transfer"] or r.get("note", "")
-        line = f"  {clean(r['app']):<{w}}  {r['status']:<8} {clean(ver):<34} {clean(extra)}".rstrip()
-        log(colored(line, {"current": "32", "error": "31"}.get(r["status"], "33" if r["status"] in UPDATES else "0")))
-    for r in rows:
-        if r["status"] in UPDATES:
-            print(r["app"])
-    errors = [r for r in rows if r["status"] == "error"]
-    if errors:
-        log(colored(f"\n  {len(errors)} check(s) failed; exit {errors[0]['code']}", "31"))
-        return errors[0]["code"]
-    return 100 if any(r["status"] in UPDATES for r in rows) else 0
-
-
-# ---------------------------------------------------------------- main flow
-
-def parse_args(argv):
-    here = os.path.dirname(os.path.realpath(__file__))
-    ap = argparse.ArgumentParser(prog="apkdelta", description="Delta-install an APK from a GitHub release.")
-    ap.add_argument("names", nargs="*", metavar="app [tag]",
-                    help="app name (apps/<app>.toml) and optional release tag (default: latest, which needs the "
-                         "network); with --check, any number of app names (default: all configured apps)")
-    ap.add_argument("--check", action="store_true",
-                    help="report installed vs latest and what an update would download; no prompts; "
-                         "exit 100 if an update is available")
-    ap.add_argument("--dry-run", action="store_true", help="show the transfer plan and stop")
-    how = ap.add_mutually_exclusive_group()
-    how.add_argument("--full", action="store_true", help="full download, no delta")
-    how.add_argument("--delta", action="store_true", help="use a delta even when the cost model prefers a full download, or after a recorded failure")
-    ap.add_argument("--no-install", action="store_true", help="download and verify only")
-    ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
-    ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"),
-                    help="cache root (default: %(default)s)")
-    ap.add_argument("--apps", default=os.environ.get("APKDELTA_APPS") or os.path.join(here, "apps"),
-                    help="config directory (default: %(default)s)")
-    ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
-    ap.add_argument("--version", action="version", version=f"apkdelta {APP_VERSION} ({REVISION_DATE})")
-    a = ap.parse_args(argv)
-    if not a.check and len(a.names) > 2:
-        ap.error("give one app and at most one tag (several apps only with --check)")
-    a.app = None if a.check else (a.names[0] if a.names else None)
-    a.tag = None if a.check else (a.names[1] if len(a.names) > 1 else None)
-    return a
-
-
-def run(argv=None):
-    a = parse_args(argv)
-    rates, ctx = Rates(a.dir), {}
-    try:
-        return flow(a, rates, ctx)
-    finally:
-        rates.learn(ctx.get("remote"), ctx.get("seed"))
-
-
-def flow(a, rates, ctx):
-    log(colored(f"apkdelta {APP_VERSION} ({REVISION_DATE})  started {utcnow()}", "1"))
-    if a.check:
-        return check(a, rates)
-    if not a.app:
-        log(f"usage: apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]\n"
-            f"       apkdelta --check [app ...]\n"
-            f"configured apps in {a.apps}: {', '.join(list_apps(a.apps)) or 'none'}")
-        return 2
-    cfg = load_config(a.apps, a.app)
-    if cfg["kind"] == "patch":
-        raise Fail(f"{a.app} is updated by binary patches: apkpatch --repo {cfg['patches']} --app {a.app}", 2)
-    pkg = cfg["package"]
-    appdir = os.path.join(os.path.abspath(a.dir), a.app)
-    log(f"  app {a.app}: {cfg['repo']}  asset {cfg['asset']}  package {pkg}")
-    log(f"  cache {appdir}")
-
-    tok = []
-
-    def token():
-        """The GitHub token for a private repo, looked up once and only when the network is used."""
-        if cfg["private"] and not tok:
-            tok.append(github_token())
-        return tok[0] if tok else None
-
-    # ---- release: cache first, network only when needed
-    banner("Release")
-    cached = rel = None
-    if a.tag:
-        cached = cached_apk(appdir, a.tag, cfg["asset"])
-        if cached:
-            log(f"  cached and verified: {cached['path']}; no network needed")
-        else:
-            log(f"  no verified cache for {clean(a.tag)}; asking GitHub")
-            rel = release_by_tag(a.api, cfg, a.tag, token())
-    else:
-        try:
-            rel = latest_release(a.api, cfg, token())
-        except Fail as e:
-            tags = cached_tags(appdir)
-            if tags:
-                log(f"  cached tags installable offline (apkdelta {a.app} TAG): {clean(', '.join(tags))}")
-            raise e
-        cached = cached_apk(appdir, rel["tag"], cfg["asset"])
-        if cached and cached["sha"] != rel["sha"]:
-            warn("cached APK differs from the published asset (re-uploaded?); downloading again")
-            cached = None
-        elif cached:
-            log(f"  already cached and verified: {cached['path']}")
-    info = cached or rel
-    log(f"  {clean(info['tag'])}: {clean(info['name'])}, {info['size']} bytes ({mb(info['size'])}), sha256 {info['sha']}")
-
-    if cached and a.no_install:
-        log("  APK ready (not installed)")
-        print(cached["path"])
-        return 0
-
-    # ---- device
-    banner("Device")
-    adb = seed_path = None
-    state_known = False
-    try:
-        adb = Adb(a.serial)
-        seed_path = adb.installed_apk(pkg)
-        state_known = True
-        log(f"  installed: {seed_path}" if seed_path else f"  {pkg} is not installed (first install)")
-    except SeedFail as e:
-        warn(f"installed state unknown: {e}")
-    first = not (state_known and seed_path)
-
-    # ---- plan
-    banner("Transfer plan")
-    final = cached["path"] if cached else os.path.join(tag_dir(appdir, rel["tag"]), rel["name"])
-    segs = seed = remote = part = None
-    certs = {}
-    if cached:
-        log("  download: nothing (cached)")
-        if first:
-            src = LocalFile(final)
-            try:
-                certs = signer_certs(src, *parse_zip(src, src.size))
-            except Fail as e:
-                warn(f"cannot read the APK structure: {e}")
-    else:
-        size = rel["size"]
-        remote = ctx["remote"] = Remote(rel["url"], token())
-        state = DeltaState(appdir)
-        part = Partial(final, rel)
-        if part.note:
-            warn(part.note)
-        probe = appdir
-        while not os.path.exists(probe):
-            probe = os.path.dirname(probe)
-        free = shutil.disk_usage(probe).free
-        need = size - part.have + MARGIN
-        log(f"  free space {mb(free)}; need up to {mb(need)} "
-            f"({'below 1 GiB' if need < GIB else f'{need / GIB:.1f} GiB'})")
-        if free < need:
-            raise Fail(f"not enough free space for {appdir}", 2)
-
-        segs, why, new = decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=first)
-        seed = ctx.get("seed")
-        if first and new:
-            certs = signer_certs(remote, *new)
-        if part.have:
-            log(f"  resume    : {mb(part.have)} already in {part.path}")
-        left = size - part.have
-        if segs:
-            todo = trim(segs, part.have)
-            copy = sum(e - s for k, s, e, _ in todo if k == "copy")
-            fetch = left - copy
-            log("  mode      : delta")
-            log(f"  from seed : {mb(copy)} in {sum(k == 'copy' for k, *_ in todo)} segment(s)")
-            log(f"  download  : {mb(fetch)} in {sum(k == 'fetch' for k, *_ in todo)} range request(s)")
-            log(f"  bandwidth : {savings(fetch, size)}")
-            log(f"  fallback  : full download of up to {mb(size)} if the delta fails")
-        else:
-            fetch = left
-            log(f"  mode      : full download ({why})")
-            log(f"  download  : {mb(fetch)} of {mb(size)}")
-            if part.have:
-                log(f"  fallback  : full download of {mb(size)} if the resumed file fails verification")
-        log(f"  planning used {mb(remote.bytes)} of network in {remote.requests} request(s)")
-        log(f"  save to   : {final}")
-    if not a.no_install:
-        log(f"  install   : adb -s {adb.serial} install -r" if adb else
-            "  install   : no usable adb device right now; it is looked for again after the download")
-
-    if first:
-        show_certs(certs)
-        if not certs and not a.no_install:
-            raise Fail("not installing: first install (or unknown state) without a readable signing certificate", 4)
-
-    if a.dry_run:
-        log("\n  --dry-run: stopping; nothing was written")
-        return 0
-
-    # ---- one confirmation for download and install
-    what = f"{a.app} {clean(info['tag'])}"
-    if cached:
-        question = f"Install cached {what} ({mb(info['size'])}) over {pkg}?"
-    elif a.no_install:
-        question = f"Download {what} ({mb(fetch)} to fetch), without installing?"
-    else:
-        question = f"Download {what} ({mb(fetch)} to fetch) and install it as {pkg}?"
-    if not confirm(question):
-        log("  cancelled; nothing changed")
-        return 0
-
-    if not cached:
-        transfer(rel, final, part, segs, seed, remote, state)
-        if first and certs:
-            src = LocalFile(final)
-            if set(signer_certs(src, *parse_zip(src, src.size))) != set(certs):
-                raise Fail(f"signing certificate in the downloaded APK differs from the one shown; "
-                           f"not installing {final}", 4)
-    if a.no_install:
-        log("  APK ready (not installed)")
-        print(final)
-        return 0
-
-    install(a, pkg, final)
-    prune(appdir, final)
-    print(final)
-    return 0
-
-
-def main(argv=None):
-    try:
-        return run(argv)
-    except Fail as e:
-        log(colored(f"\nERROR: {e}", "31"))
-        return e.code
-    except KeyboardInterrupt:
-        log("\n\ninterrupted; any partial download is kept and a rerun resumes it")
-        return 130
-    except (OSError, ValueError) as e:
-        log(colored(f"\nERROR: {type(e).__name__}: {e}", "31"))
-        return 3
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit("apkdelta.py is the range-delta engine of apd; run apd.py (the apd fish function)")

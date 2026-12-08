@@ -14,6 +14,17 @@ sys.path.insert(0, os.path.join(ROOT, "patchgen"))
 os.environ["APKPATCH_ALLOW_ANY_ZLIB"] = "1"
 import apkrecipe, mkpatch, fenix_nightly  # noqa: E402
 import apkpatch  # noqa: E402
+import apd  # noqa: E402
+import contextlib, io  # noqa: E402,E401
+
+
+def apply(*argv):
+    """apd apply ...; returns (exit code, log). Every prompt is answered yes."""
+    err = io.StringIO()
+    with mock.patch.object(apd, "confirm", return_value=True), mock.patch.object(apkpatch.ad, "confirm", return_value=True), \
+            contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        rc = apd.main(["apply", *argv])
+    return rc, err.getvalue()
 
 ZSTD = shutil.which("zstd")
 AGE = shutil.which("age") and shutil.which("age-keygen")
@@ -73,10 +84,9 @@ class PatchTest(unittest.TestCase):
             self.assertEqual(kinds["assets/changed.txt"], "small")
             self.assertEqual(kinds["assets/only-v2.txt"], "new")
             self.assertLess(os.path.getsize(out), os.path.getsize(new) // 3)
-            with mock.patch.object(apkpatch, "confirm", return_value=True), \
-                    mock.patch.object(apkpatch, "log"), mock.patch.object(apkpatch.ad, "log"):
-                rc = apkpatch.main([out, "--no-install", "--seed-apk", old, "--dir", os.path.join(d, "apks")])
-            self.assertEqual(rc, 0)
+            rc, log = apply(out, "--no-install", "--seed-apk", old, "--dir", os.path.join(d, "apks"),
+                            "--apps", d)
+            self.assertEqual(rc, 0, log)
             built = os.path.join(d, "apks", "demo", "t2", "new.apk")
             self.assertEqual(sha(built), sha(new))
 
@@ -98,33 +108,29 @@ class EncryptedTest(unittest.TestCase):
         self.enc = mkpatch.encrypt(out, self.recipient)
 
     def apply(self, *extra):
-        with mock.patch.object(apkpatch, "confirm", return_value=True), \
-                mock.patch.object(apkpatch, "log"), mock.patch.object(apkpatch.ad, "log"), \
-                mock.patch.object(apkpatch.ad, "warn"):
-            return apkpatch.main([self.enc, "--no-install", "--seed-apk", self.old,
-                                  "--dir", os.path.join(self.d, "apks"), *extra])
+        rc, self.log = apply(self.enc, "--no-install", "--seed-apk", self.old,
+                             "--dir", os.path.join(self.d, "apks"), "--apps", self.d, *extra)
+        return rc
 
     def test_encrypted_roundtrip(self):
         self.assertTrue(self.enc.endswith(".apkpatch.age"))
         self.assertFalse(os.path.exists(self.enc[:-4]))           # plain patch removed after encryption
         with open(self.enc, "rb") as f:
             self.assertTrue(f.read(64).startswith(b"age-encryption.org/v1"))
-        self.assertEqual(self.apply("--identity", self.key), 0)
+        self.assertEqual(self.apply("--identity", self.key), 0, self.log)
         self.assertEqual(sha(os.path.join(self.d, "apks", "demo", "t2", "new.apk")), sha(self.new))
         self.assertTrue(os.path.exists(self.enc))                  # kept for reruns
 
     def test_wrong_identity_is_a_clear_error(self):
         other = os.path.join(self.d, "other.txt")
         subprocess.run(["age-keygen", "-o", other], capture_output=True, check=True)
-        with self.assertRaises(apkpatch.Fail) as cm:
-            self.apply("--identity", other)
-        self.assertIn("could not decrypt", str(cm.exception))
+        self.assertEqual(self.apply("--identity", other), 2)
+        self.assertIn("could not decrypt", self.log)
         self.assertFalse(os.path.exists(self.enc[:-4] + ".part"))
 
     def test_missing_identity(self):
-        with self.assertRaises(apkpatch.Fail) as cm:
-            self.apply("--identity", os.path.join(self.d, "nope.txt"))
-        self.assertIn("age-keygen", str(cm.exception))
+        self.assertEqual(self.apply("--identity", os.path.join(self.d, "nope.txt")), 2)
+        self.assertIn("age-keygen", self.log)
 
 
 class PublishTest(unittest.TestCase):

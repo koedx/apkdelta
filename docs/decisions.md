@@ -95,3 +95,8 @@ What: A cost model decides delta or full (design.md "Worth-it gate"): seed copie
 Why: The user asked for a "juice not worth the squeeze" threshold: assembling from a seed with a dozen or more range requests to save a few MB can cost more time than it saves. Precedents: apt's PDiffs FileLimit/SizeLimit and dnf's deltarpm_percentage (default 75). The share limit is 90% rather than 75% because copying seed bytes is cheap here (no recompression, unlike deltarpm), and the time gate already covers overhead. The link is not metered but is shared, so each downloaded second weighs 2x (user, 2026-12-08). Unknown links get slow-link defaults so they lean toward saving bytes.
 Supersedes: always using a delta when any seed region is reusable.
 
+## 2026-12-08T08:10Z — Patches are published age-encrypted (apkpatch 0.4.0)
+What: patchgen encrypts each patch to the repo variable PATCH_AGE_RECIPIENT and uploads `<tag>.apkpatch.age`; release notes keep only sizes and `target-size:`. There is no unencrypted publish mode. apkpatch decrypts after the digest check with `~/.config/apkdelta/age-key.txt`.
+Why: The user chose a public patches repo (free standard runners) with encrypted patches (2026-12-07 plan, approved 2026-12-08). Mozilla's policy allows unaltered copies; a patch is a derived form, so it should not be publicly readable. age is small, packaged in Termux and Ubuntu, and needs no key server.
+Supersedes: plain `.apkpatch` assets and the `target-sha256:` / `target-url:` note lines.
+

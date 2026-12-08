@@ -19,3 +19,4 @@ jobs:
     uses: koedx/apkdelta/.github/workflows/fenix-nightly-patch.yml@main
     with:
       anchor: ${{ vars.FENIX_NIGHTLY_ANCHOR }}
+      recipient: ${{ vars.PATCH_AGE_RECIPIENT }}

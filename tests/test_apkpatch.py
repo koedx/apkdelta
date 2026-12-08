@@ -4,7 +4,7 @@ Run from the repo root:  python3 -m unittest discover -s tests -v
 Needs the zstd CLI (skipped otherwise). Patch and applier share this Python's zlib, so the stock-zlib
 check is relaxed with APKPATCH_ALLOW_ANY_ZLIB=1.
 """
-import hashlib, importlib.util, os, random, shutil, sys, tempfile, unittest, zipfile
+import hashlib, importlib.util, os, random, shutil, subprocess, sys, tempfile, unittest, zipfile
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -12,10 +12,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "patchgen"))
 os.environ["APKPATCH_ALLOW_ANY_ZLIB"] = "1"
-import apkrecipe, mkpatch  # noqa: E402
+import apkrecipe, mkpatch, fenix_nightly  # noqa: E402
 import apkpatch  # noqa: E402
 
 ZSTD = shutil.which("zstd")
+AGE = shutil.which("age") and shutil.which("age-keygen")
 
 
 def blob(seed, n):
@@ -78,6 +79,64 @@ class PatchTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             built = os.path.join(d, "apks", "demo", "t2", "new.apk")
             self.assertEqual(sha(built), sha(new))
+
+
+@unittest.skipUnless(ZSTD and AGE, "zstd and age CLIs needed")
+class EncryptedTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.key = os.path.join(self.d, "age-key.txt")
+        r = subprocess.run(["age-keygen", "-o", self.key], capture_output=True, text=True, check=True)
+        self.recipient = r.stderr.split("Public key: ")[1].strip()
+        self.old, self.new, out = (os.path.join(self.d, n) for n in ("old.apk", "new.apk", "p.apkpatch"))
+        make_apk(self.old, 1)
+        make_apk(self.new, 2)
+        with mock.patch("builtins.print"):
+            mkpatch.make(self.old, self.new, out, "demo", "https://example.invalid/new.apk", "t2", 1, 2,
+                         "0" * 64, "com.example.app", level="-3")
+        self.enc = mkpatch.encrypt(out, self.recipient)
+
+    def apply(self, *extra):
+        with mock.patch.object(apkpatch, "confirm", return_value=True), \
+                mock.patch.object(apkpatch, "log"), mock.patch.object(apkpatch.ad, "log"), \
+                mock.patch.object(apkpatch.ad, "warn"):
+            return apkpatch.main([self.enc, "--no-install", "--seed-apk", self.old,
+                                  "--dir", os.path.join(self.d, "apks"), *extra])
+
+    def test_encrypted_roundtrip(self):
+        self.assertTrue(self.enc.endswith(".apkpatch.age"))
+        self.assertFalse(os.path.exists(self.enc[:-4]))           # plain patch removed after encryption
+        with open(self.enc, "rb") as f:
+            self.assertTrue(f.read(64).startswith(b"age-encryption.org/v1"))
+        self.assertEqual(self.apply("--identity", self.key), 0)
+        self.assertEqual(sha(os.path.join(self.d, "apks", "demo", "t2", "new.apk")), sha(self.new))
+        self.assertTrue(os.path.exists(self.enc))                  # kept for reruns
+
+    def test_wrong_identity_is_a_clear_error(self):
+        other = os.path.join(self.d, "other.txt")
+        subprocess.run(["age-keygen", "-o", other], capture_output=True, check=True)
+        with self.assertRaises(apkpatch.Fail) as cm:
+            self.apply("--identity", other)
+        self.assertIn("could not decrypt", str(cm.exception))
+        self.assertFalse(os.path.exists(self.enc[:-4] + ".part"))
+
+    def test_missing_identity(self):
+        with self.assertRaises(apkpatch.Fail) as cm:
+            self.apply("--identity", os.path.join(self.d, "nope.txt"))
+        self.assertIn("age-keygen", str(cm.exception))
+
+
+class PublishTest(unittest.TestCase):
+    def test_no_recipient_refuses(self):
+        with tempfile.NamedTemporaryFile() as f, self.assertRaises(SystemExit):
+            mkpatch.encrypt(f.name, "")
+
+    def test_notes_are_neutral(self):
+        notes = fenix_nightly.release_notes(136_800_000, 62_000_000)
+        self.assertIn("target-size: 136800000", notes)
+        for word in ("fenix", "Firefox", "mozilla", "http", "sha256"):
+            self.assertNotIn(word.lower(), notes.lower())
 
 
 if __name__ == "__main__":

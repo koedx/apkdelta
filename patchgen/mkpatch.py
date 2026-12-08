@@ -5,13 +5,14 @@ SEED is an APK (the exact installed file) or an AAB (an app installed from Googl
 generated from that bundle). Needs stock zlib and the zstd CLI ($ZSTD, default `zstd`).
 APKPATCH_ALLOW_ANY_ZLIB=1 skips the stock-zlib check (tests only: patch and applier then share one zlib).
 """
-import argparse, hashlib, io, json, lzma, os, subprocess, sys, tarfile, tempfile, zipfile, zlib
+import argparse, hashlib, io, json, lzma, os, re, subprocess, sys, tarfile, tempfile, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apkrecipe
 
 FORMAT = 1
 BIG = 1 << 20
 ZSTD = os.environ.get("ZSTD", "zstd")
+AGE = os.environ.get("AGE", "age")
 STOCK = {6: "36e877680443b66abe04687d59fd5eec6d21bce102be8881b69c492eac70d647",
          9: "fc69ac4e4449781fde0f8d6e413c5313c268547f644b99b6625a2b7173040e5d"}
 
@@ -153,6 +154,17 @@ def make(seed_path, target_path, out, app, url, tag, seed_vc, target_vc, cert, p
     os.rmdir(work)
     print(f"wrote {out}: {os.path.getsize(out):,} B (target {len(tgt):,} B)", flush=True)
     return man
+
+
+def encrypt(path, recipient):
+    """Encrypt PATH to an age recipient (age1...) as PATH.age and remove PATH. Patches of third-party apps are
+    published in a public repo, so only the holder of the matching identity can read them."""
+    if not re.fullmatch(r"age1[0-9a-z]{58}", recipient or ""):
+        raise SystemExit("no valid age recipient (age1...): refusing to publish an unencrypted patch")
+    out = path + ".age"
+    subprocess.run([AGE, "-r", recipient, "-o", out, path], check=True)
+    os.remove(path)
+    return out
 
 
 def main():

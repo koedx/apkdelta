@@ -6,16 +6,18 @@ Any seed entry that does not match is fetched from the target URL by HTTP Range 
 Result is checked against the target's SHA-256 before install; Android verifies the signature.
 
 usage: apkpatch.py [PATCH] [--repo OWNER/NAME] [--app NAME] [--set-anchor URL] [--no-install] [--serial S]
-                   [--seed-apk FILE ...] [--dir DIR]
+                   [--seed-apk FILE ...] [--dir DIR] [--identity FILE]
+Published patches are age-encrypted (PATCH.apkpatch.age): after the release digest check they are decrypted
+next to the download with the identity in ~/.config/apkdelta/age-key.txt (--identity, $APKPATCH_AGE_KEY).
 With --repo: keep the repo's patch workflow enabled, download the staged patch for the installed build
 (resumable), apply it, and after an asserted install move the anchor (repo variable <APP>_ANCHOR) and
 run the workflow. See docs/design.md "Patches".
-Needs: python3 (stock zlib), zstd (pkg install zstd), adb, gh (for --repo), apkdelta.py in the same folder.
+Needs: python3 (stock zlib), zstd and age (pkg install zstd age), adb, gh (for --repo), apkdelta.py alongside.
 Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight/usage, 3 network, 4 verification, 130 interrupted.
 """
 import argparse, hashlib, json, lzma, os, re, shutil, subprocess, sys, tarfile, time, types, urllib.request, zlib
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 REVISION_DATE = "2026-12-08"
 CHUNK = 1 << 20
 MARGIN = 64 * 1024 * 1024
@@ -287,7 +289,7 @@ def find_patch(api, repo, app, vc):
         m = re.fullmatch(rf"{re.escape(app)}-(\d+)-to-(\d+)", r.get("tag_name", ""))
         if not m or int(m.group(1)) != vc or r.get("draft"):
             continue
-        asset = ad.match_asset(r, "*.apkpatch")
+        asset = ad.match_asset(r, "*.apkpatch.age") or ad.match_asset(r, "*.apkpatch")
         if asset and (best is None or int(m.group(2)) > best[0]):
             best = (int(m.group(2)), r["tag_name"], asset, r.get("body") or "")
     if not best:
@@ -325,6 +327,32 @@ def fetch_patch(rel, root, rates=None):
         os.remove(part.meta)
     log(f"  {final}")
     return final
+
+
+def decrypt(path, identity):
+    """Decrypt a digest-checked PATCH.apkpatch.age to PATCH.apkpatch beside it; the .age file is kept so a
+    rerun needs no download. Returns the plain path."""
+    if not shutil.which("age"):
+        raise Fail("age not found (pkg install age)", 2)
+    if not os.path.isfile(identity):
+        raise Fail(f"no age identity at {identity}: create it with age-keygen -o {identity} and set the "
+                   f"repo variable PATCH_AGE_RECIPIENT to its public key (--identity or $APKPATCH_AGE_KEY "
+                   f"point elsewhere)", 2)
+    out = path[:-len(".age")]
+    need = os.path.getsize(path) + MARGIN
+    if free_bytes(os.path.dirname(out)) < need:
+        raise Fail(f"not enough free space to decrypt ({mb(need)} needed incl. 64 MB margin)", 2)
+    banner("Decrypt")
+    p = subprocess.run(["age", "-d", "-i", identity, "-o", out + ".part", path],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if p.returncode != 0:
+        if os.path.exists(out + ".part"):
+            os.remove(out + ".part")
+        raise Fail(f"age could not decrypt {path} with {identity}: {p.stderr.strip()[:300]} "
+                   f"(was the patch encrypted to this identity's public key?)", 2)
+    os.replace(out + ".part", out)
+    log(f"  {path} -> {out} ({mb(os.path.getsize(out))})")
+    return out
 
 
 def installed_state(adb, pkg):
@@ -371,6 +399,9 @@ def main(argv=None):
     ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
     ap.add_argument("--seed-apk", action="append", default=[], help="read the seed from local split APK(s), not adb")
     ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"))
+    ap.add_argument("--identity", default=os.environ.get("APKPATCH_AGE_KEY")
+                    or os.path.expanduser("~/.config/apkdelta/age-key.txt"),
+                    help="age identity for encrypted patches (default: %(default)s)")
     ap.add_argument("--patches", default=os.path.expanduser("~/dev/apkdelta/patches"), help=argparse.SUPPRESS)
     ap.add_argument("--api", default=os.environ.get("APKDELTA_API") or "https://api.github.com", help=argparse.SUPPRESS)
     ap.add_argument("--version", action="version", version=f"apkpatch {APP_VERSION} ({REVISION_DATE})")
@@ -422,6 +453,9 @@ def main(argv=None):
         if not confirm(question):
             return 0
         path = fetch_patch(rel, a.patches, rates)
+    enc = None
+    if path.endswith(".age"):
+        enc, path = path, decrypt(path, a.identity)
 
     t = tarfile.open(path, "r:")
     man = json.loads(lzma.decompress(t.extractfile("manifest.json.xz").read()))
@@ -431,7 +465,7 @@ def main(argv=None):
     log(f"  patch : {path} ({mb(os.path.getsize(path))})")
     log(f"  seed  : {pkg} versionCode {man['seed']['versionCode']}")
     log(f"  target: versionCode {tg['versionCode']}, {tg['name']} ({mb(tg['size'])}), build {tg['tag']}")
-    log(f"  bandwidth: {ad.savings(os.path.getsize(path), tg['size'])} (patch vs full APK)")
+    log(f"  bandwidth: {ad.savings(os.path.getsize(enc or path), tg['size'])} (patch vs full APK)")
     zlib_selftest(man["zlib_selftest"])
 
     outdir = os.path.join(a.dir, app, tg["tag"])
@@ -500,7 +534,7 @@ def main(argv=None):
             f.write(f"{tg['sha256']} {tg['size']}\n")
         log(f"  OK sha256 {tg['sha256']}")
         log(f"  {final}")
-        used = os.path.getsize(path) + stats.get("fetched", 0)
+        used = os.path.getsize(enc or path) + stats.get("fetched", 0)
         log(f"  bandwidth: {ad.savings(used, tg['size'])} (patch"
             + (f" + {mb(stats['fetched'])} fetched by range" if stats.get("fetched") else "") + ")")
     if a.no_install:
@@ -511,7 +545,7 @@ def main(argv=None):
     if a.repo:
         set_anchor(adb, pkg, a.repo, app, tg["url"], tg["sha256"], tg["versionCode"])
     if confirm(f"Delete the built APK ({mb(tg['size'])}) and the patch file to free space?"):
-        for p in (final, final + ".sha256", path):
+        for p in (final, final + ".sha256", path, *([enc] if enc else [])):
             os.remove(p)
             log(f"  removed {p}")
     return 0

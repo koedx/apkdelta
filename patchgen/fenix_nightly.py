@@ -1,9 +1,11 @@
 """CI driver: keep one patch staged from the anchor (the build installed on the tablet) to the newest
 armeabi-v7a Firefox Nightly on archive.mozilla.org, published as a release of the patches repo.
 
-usage: python3 -I fenix_nightly.py --anchor JSON --repo OWNER/NAME --work DIR [--level "--ultra -22"]
+usage: python3 -I fenix_nightly.py --anchor JSON --repo OWNER/NAME --work DIR --recipient age1... [--level "--ultra -22"]
 ANCHOR is {"versionCode": N, "sha256": hex, "size": N, "url": archive APK URL}, set by apkpatch after an
-asserted install. Needs gh (GH_TOKEN with contents: write), curl and zstd.
+asserted install. Needs gh (GH_TOKEN with contents: write), curl, zstd and age.
+The patch is published as <tag>.apkpatch.age, encrypted to --recipient (default $PATCH_AGE_RECIPIENT);
+there is no unencrypted mode. Release notes carry only sizes (target-size: N).
 Releases are tagged fenix-nightly-<anchor versionCode>-to-<target versionCode>; every other
 fenix-nightly-* release is deleted once the current one exists.
 """
@@ -100,11 +102,25 @@ def prune(repo, keep):
             gh("release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag")
 
 
+def release_notes(target_size, patch_size):
+    """Neutral notes: the target's name, URL and digest stay inside the encrypted manifest. apkpatch reads
+    target-size for its worth-it verdict."""
+    return (f"Encrypted patch, {patch_size:,} B vs full APK {target_size:,} B "
+            f"(saves {100 * (1 - patch_size / target_size):.0f}%). Apply with apkpatch (koedx/apkdelta).\n\n"
+            f"target-size: {target_size}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--anchor", required=True); ap.add_argument("--repo", required=True)
     ap.add_argument("--work", required=True); ap.add_argument("--level", default="--ultra -22")
+    ap.add_argument("--recipient", default=os.environ.get("PATCH_AGE_RECIPIENT", ""),
+                    help="age public key (age1...) the patch is encrypted to; required")
     a = ap.parse_args()
+    a.recipient = a.recipient.strip()
+    if not re.fullmatch(r"age1[0-9a-z]{58}", a.recipient):
+        raise SystemExit("no valid age recipient (repo variable PATCH_AGE_RECIPIENT): refusing to publish "
+                         "an unencrypted patch")
     if not a.anchor.strip():
         say("no anchor set (variable FENIX_NIGHTLY_ANCHOR); nothing to do")
         return
@@ -130,12 +146,8 @@ def main():
         raise SystemExit("the anchor URL does not hold the anchored build (SHA-256 or versionCode differs)")
     out = os.path.join(a.work, f"{tag}.apkpatch")
     man = mkpatch.make(seed, target, out, APP, url, stamp, anc["versionCode"], tvc, cert(target), PACKAGE, a.level)
-    t, psize = man["target"], os.path.getsize(out)
-    built = datetime.datetime.strptime(stamp, "%Y-%m-%d-%H-%M-%S").strftime("%Y-%m-%dT%H:%M:%SZ")
-    notes = (f"Rebuilds {t['name']} (versionCode {tvc}, built {built}) from versionCode {anc['versionCode']}.\n"
-             f"Patch {psize:,} B vs full APK {t['size']:,} B: saves {100 * (1 - psize / t['size']):.0f}%.\n"
-             f"Apply with apkpatch (koedx/apkdelta).\n\n"
-             f"target-size: {t['size']}\ntarget-sha256: {t['sha256']}\ntarget-url: {url}")
+    out = mkpatch.encrypt(out, a.recipient)
+    notes = release_notes(man["target"]["size"], os.path.getsize(out))
     gh("release", "create", tag, out, "--repo", a.repo, "--title", tag, "--notes", notes, "--latest=false")
     say(f"published {tag}")
     prune(a.repo, tag)

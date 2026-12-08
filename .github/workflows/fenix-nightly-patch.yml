@@ -10,6 +10,10 @@ on:
         description: Anchor JSON (versionCode, sha256, size, url); empty skips
         type: string
         required: true
+      recipient:
+        description: age public key (age1...) the patch is encrypted to (repo variable PATCH_AGE_RECIPIENT)
+        type: string
+        required: true
       apkdelta_ref:
         description: Ref of koedx/apkdelta whose patchgen/ to run
         type: string
@@ -34,11 +38,14 @@ jobs:
       - name: Tools
         run: |
           command -v zstd || sudo apt-get install -y zstd
+          command -v age || sudo apt-get install -y age
           zstd --version
+          age --version
           /usr/bin/python3 --version
       - name: Patch
         env:
           ANCHOR: ${{ inputs.anchor }}
           LEVEL: ${{ inputs.level }}
+          PATCH_AGE_RECIPIENT: ${{ inputs.recipient }}
           GH_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 -I apkdelta/patchgen/fenix_nightly.py --anchor "$ANCHOR" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/work" --level "$LEVEL"

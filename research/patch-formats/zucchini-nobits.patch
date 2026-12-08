@@ -1,0 +1,13 @@
+diff --git a/third_party/zucchini/chromium/components/zucchini/disassembler_elf.cc b/third_party/zucchini/chromium/components/zucchini/disassembler_elf.cc
+index d313a49a..66ed3fba 100644
+--- a/third_party/zucchini/chromium/components/zucchini/disassembler_elf.cc
++++ b/third_party/zucchini/chromium/components/zucchini/disassembler_elf.cc
+@@ -329,7 +329,7 @@ bool DisassemblerElf<TRAITS>::ParseHeader() {
+     rva_t sh_addr = base::checked_cast<rva_t>(section->sh_addr);
+     if ((judgement & SECTION_BIT_USEFUL_FOR_ADDRESS_TRANSLATOR) != 0) {
+       // Store mappings between RVA and offset.
+-      units.push_back({sh_offset, sh_size, sh_addr, sh_size});
++      units.push_back({sh_offset, section->sh_type == elf::SHT_NOBITS ? 0u : sh_size, sh_addr, sh_size});
+     }
+     if ((judgement & SECTION_BIT_USEFUL_FOR_OFFSET_BOUND) != 0) {
+       offset_t section_end = base::checked_cast<offset_t>(sh_offset + sh_size);

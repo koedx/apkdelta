@@ -13,6 +13,8 @@ ad = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ad)
 
 PKG = "com.example.app"
+# Flow tests pin the cost model to a slow link so the loopback server never flips a delta to full.
+SLOW_LINK = "rtt_s=1,bw_Bps=200000,seed_Bps=20000000,spawn_s=0.3"
 
 FAKE_ADB = r'''#!/usr/bin/env python3
 import os, re, subprocess, sys
@@ -200,7 +202,7 @@ class Base(unittest.TestCase):
         self.hub.add("v2", self.v2)
         self.installlog = j("install.log")
         self.env = dict(PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=self.installlog,
-                        FAKE_INSTALLED=j("v1.apk"))
+                        FAKE_INSTALLED=j("v1.apk"), APKDELTA_RATES=SLOW_LINK)
         self.final = j("apks", "ex", "v2", "App-armv7.apk")
 
     def config(self, latest="newest", asset="App-*.apk", private=None):
@@ -541,6 +543,116 @@ class DeltaFailures(Base):
         self.ok(env={"FAKE_INSTALLED": path})
         self.assertIn("mode      : full download (no zip", self.log)
         self.assertFalse(os.path.exists(self.state()))
+
+
+R = dict(rtt_s=1.0, bw_Bps=200e3, seed_Bps=20e6, spawn_s=0.3, rebuild_Bps=5e6)
+FAST = dict(R, rtt_s=0.5, bw_Bps=10e6)
+KB, MB = 1000, 1_000_000
+
+
+class CostModel(unittest.TestCase):
+    def test_small_copy_between_fetches_is_fetched(self):
+        segs = [("fetch", 0, 10 * KB, None), ("copy", 10 * KB, 90 * KB, 0), ("fetch", 90 * KB, 100 * KB, None),
+                ("copy", 100 * KB, 5 * MB, 50 * KB), ("fetch", 5 * MB, 5 * MB + KB, None)]
+        out, n, nbytes = ad.coalesce(segs, R)
+        self.assertEqual((n, nbytes), (1, 80 * KB))      # 80 kB x2 at 200 kB/s = 0.8 s < 1 s round trip + 0.3 s
+        self.assertEqual(out[0], ("fetch", 0, 100 * KB, None))
+        self.assertEqual(out[1][0], "copy")
+
+    def test_big_copy_is_kept(self):
+        segs = [("fetch", 0, KB, None), ("copy", KB, 2 * MB, 0), ("fetch", 2 * MB, 2 * MB + KB, None)]
+        self.assertEqual(ad.coalesce(segs, R)[1], 0)
+
+    def test_edge_copy_only_saves_an_adb_call(self):
+        # 40 kB at the end: fetching costs 0.4 s of weighted link time and no extra request, a copy 0.3 s
+        segs = [("copy", 0, 5 * MB, 0), ("fetch", 5 * MB, 5 * MB + KB, None), ("copy", 5 * MB + KB, 5 * MB + 41 * KB, 9)]
+        self.assertEqual(ad.coalesce(segs, R)[1], 0)
+        self.assertEqual(ad.coalesce(segs, dict(R, spawn_s=1.0))[1], 1)
+
+    def test_verdict_slow_link_takes_the_delta(self):
+        todo = [("fetch", 0, MB, None), ("copy", MB, 8 * MB, 0), ("fetch", 8 * MB, 8 * MB + KB, None)]
+        worth, why = ad.verdict(todo, R)
+        self.assertTrue(worth, why)
+
+    def test_verdict_many_requests_for_little_saving_goes_full(self):
+        todo, pos = [], 0
+        for _ in range(12):                               # 12 copies of 300 kB between 13 fetches of 2 MB
+            todo += [("fetch", pos, pos + 2 * MB, None), ("copy", pos + 2 * MB, pos + 2 * MB + 300 * KB, 0)]
+            pos += 2 * MB + 300 * KB
+        todo.append(("fetch", pos, pos + 2 * MB, None))
+        worth, why = ad.verdict(todo, FAST)
+        self.assertFalse(worth, why)
+        self.assertTrue(ad.verdict(todo, R, max_pct=95)[0])   # on the slow link the 3.6 MB are worth it
+
+    def test_verdict_share_limit(self):
+        todo = [("fetch", 0, 95 * MB, None), ("copy", 95 * MB, 100 * MB, 0)]
+        worth, why = ad.verdict(todo, R)
+        self.assertFalse(worth)
+        self.assertIn("limit 90%", why)
+
+    def test_nothing_left_is_worth_it(self):
+        self.assertTrue(ad.verdict([], R)[0])
+
+    def test_patch_verdict(self):
+        self.assertTrue(ad.patch_verdict(62 * MB, 137 * MB, R)[0])
+        self.assertFalse(ad.patch_verdict(130 * MB, 137 * MB, R)[0])
+        self.assertFalse(ad.patch_verdict(60 * MB, 137 * MB, dict(R, bw_Bps=100e6))[0])
+
+
+class RatesFile(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def fake(self, **kw):
+        return type("X", (), dict(dict(ttfb=[], body=[], spawns=[]), **kw))()
+
+    def test_defaults_then_learned_average(self):
+        with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
+            r = ad.Rates(self.tmp)
+            self.assertEqual(r.current()[0]["bw_Bps"], 200e3)
+            r.learn(self.fake(ttfb=[0.5, 0.7, 0.6], body=[(1_000_000, 2.0), (100, 1.0)]))
+            r2 = ad.Rates(self.tmp)
+            self.assertEqual(r2.data["bw_Bps"], 500e3)           # first sample stored as is; small body ignored
+            self.assertAlmostEqual(r2.data["rtt_s"], 0.6)
+            r2.learn(self.fake(body=[(1_000_000, 1.0)]))
+            self.assertEqual(ad.Rates(self.tmp).data["bw_Bps"], 500e3 + 0.25 * 500e3)
+            self.assertIn("utc", ad.read_json(os.path.join(self.tmp, "rates.json")))
+
+    def test_this_run_round_trip_beats_stored(self):
+        with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
+            r, src = ad.Rates(self.tmp).current(self.fake(ttfb=[0.2, 0.4]))
+            self.assertAlmostEqual(r["rtt_s"], 0.3)
+            self.assertEqual(src["rtt_s"], "this run")
+
+    def test_pinned_values_win_and_are_not_learned(self):
+        with mock.patch.dict(os.environ, {"APKDELTA_RATES": "bw_Bps=1e6,bogus=3"}):
+            r = ad.Rates(self.tmp)
+            r.learn(self.fake(ttfb=[0.2, 0.4], body=[(1_000_000, 1.0)]))
+            self.assertEqual(r.current(self.fake(ttfb=[9, 9]))[0]["bw_Bps"], 1e6)
+            self.assertNotIn("bw_Bps", ad.read_json(os.path.join(self.tmp, "rates.json")))
+
+
+class Gate(Base):
+    def test_fast_link_small_saving_downloads_full(self):
+        # at 10 MB/s the 7 MB seed copy costs more (adb call + read) than fetching it in the merged range
+        fast = "rtt_s=1,bw_Bps=10000000,seed_Bps=2000000,spawn_s=0.3"
+        self.ok(env={"APKDELTA_RATES": fast})
+        self.assertIn("mode      : full download (delta not worth it", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_delta_flag_forces_the_delta(self):
+        fast = "rtt_s=1,bw_Bps=10000000,seed_Bps=2000000,spawn_s=0.3"
+        self.ok("--delta", env={"APKDELTA_RATES": fast})
+        self.assertIn("--delta forces the delta", self.log)
+        self.assertIn("mode      : delta", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_run_stores_measured_rates(self):
+        self.ok(env={"APKDELTA_RATES": "rtt_s=1,seed_Bps=20000000,spawn_s=0.3"})
+        saved = ad.read_json(os.path.join(self.cache, "rates.json"))
+        self.assertIn("bw_Bps", saved)
+        self.assertNotIn("rtt_s", saved)         # pinned
 
 
 if __name__ == "__main__":

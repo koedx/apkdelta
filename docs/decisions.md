@@ -89,3 +89,9 @@ Supersedes: nothing.
 What: Apps are installed from the developer's own single APK (GitHub release asset, archive.mozilla.org) so the installed file is an exact seed; certificates are checked before switching source.
 Why: User preference (2026-12-07); a Play install forces AAB-based seeds and leaves Play-converted resources with no usable seed.
 Supersedes: nothing.
+
+## 2026-12-08T07:20Z — Worth-it gate: delta only when cheaper than a full download (apkdelta 0.4.0, apkpatch 0.3.0)
+What: A cost model decides delta or full (design.md "Worth-it gate"): seed copies cheaper to fetch are coalesced into ranges, then the delta must fetch at most 90% of the remaining bytes and save more time than its extra requests and adb reads cost. Download time counts 2x. Rates are measured per run and kept as a moving average in `<cache root>/rates.json`; `APKDELTA_RATES` pins them; `--delta` forces a delta. apkpatch shows the same verdict for a staged patch and warns when a full download looks cheaper.
+Why: The user asked for a "juice not worth the squeeze" threshold: assembling from a seed with a dozen or more range requests to save a few MB can cost more time than it saves. Precedents: apt's PDiffs FileLimit/SizeLimit and dnf's deltarpm_percentage (default 75). The share limit is 90% rather than 75% because copying seed bytes is cheap here (no recompression, unlike deltarpm), and the time gate already covers overhead. The link is not metered but is shared, so each downloaded second weighs 2x (user, 2026-12-08). Unknown links get slow-link defaults so they lean toward saving bytes.
+Supersedes: always using a delta when any seed region is reusable.
+

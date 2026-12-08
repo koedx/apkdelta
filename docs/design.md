@@ -35,12 +35,12 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 `apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
 
 ## Cache
-`~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`); `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
+`~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`), and `rates.json` (Worth-it gate) at the root; `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
 
 ## Flow
 1. Release: cache first when a tag is given; otherwise REST metadata, then cache.
 2. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device. With none online, `adb connect localhost:5555` is tried once.
-3. Plan: free space (bytes still to write + 64 MB), delta or full, bytes to fetch, fallback cost, target path. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed.
+3. Plan: free space (bytes still to write + 64 MB), delta or full (cost model, see Worth-it gate), bytes to fetch, fallback cost, target path. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed.
 4. One `[y/N]` covers download and install (download only with `--no-install`; install only for a cached APK). `--dry-run` stops before it and writes nothing.
 5. Transfer, verify, `adb install -r` (streamed) with a live elapsed counter (a terminal redraws one line every second; otherwise a plain line every 10 s; adb's own output is shown after it ends, with the total time), show path, versionName, primaryCpuAbi, lastUpdateTime.
 6. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
@@ -50,6 +50,15 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 - An entry's byte region is reused when name, CRC, sizes, method, flags and region length all match. Regions contiguous in both files are coalesced; copy runs under 64 KiB are fetched. Everything else (changed entries, signing block, central directory) is fetched, one Range request per gap. Multi-range is never used (the release CDN returns 501).
 - Redirects are resolved once, re-resolved on error; 5 tries per range; each response must be 206 with a matching Content-Range.
 - zip64, or a seed that cannot be read or parsed while planning, means a full download. A network error while planning stops the run.
+
+## Worth-it gate (apkdelta 0.4.0, apkpatch 0.3.0)
+A delta is used only when it costs less than one full download; otherwise the plan says `mode : full download (delta not worth it: ...; --delta forces it)`. `--delta` forces the delta (the plan still shows the verdict).
+- Cost model, in seconds: each range request costs its round trip plus 2x its download time; each seed copy costs one adb call plus its read time. Download time counts double (`LINK_WEIGHT`) because the link is shared: a byte not downloaded also frees the link for other users, while round trips, adb reads and CPU load only this device. A full download is one request plus 2x its download time.
+- Coalescing (after the 64 KiB rule): a seed copy becomes a fetch when that is cheaper, which merges the fetches on both sides into one request. Copies are converted one at a time until none gains. If none are left, the plan is a full download.
+- Gates: the delta must fetch at most 90% of the bytes still needed (`MAX_DELTA_PCT`), and its time saved must exceed its overhead. A resumed partial is judged on what is left.
+- Rates: round trip, download speed, adb read speed, adb call time, and apkpatch's rebuild speed. This run's round trip and adb call time come from the planning requests; the rest from `<cache root>/rates.json`, a moving average (new sample weight 0.25) updated after every run with bodies of 256 KiB or more and seed streams of 1 MiB or more. Until measured, slow-link defaults (1 s, 200 kB/s, 20 MB/s, 0.3 s, 5 MB/s) apply, so an unknown link leans to delta. `APKDELTA_RATES="bw_Bps=150000,rtt_s=1.5"` pins values; pinned keys are not learned.
+- The plan prints a `link :` line (each rate and its source: pinned, this run, measured, default), a `coalesce :` line when copies were fetched instead, and a `verdict :` line.
+- apkpatch (`--repo`): before downloading, the patch is compared with the full APK: 2x the download time saved against the rebuild time (target size / rebuild speed), plus the same 90% limit. apkpatch has no full-download path, so a negative verdict warns and asks "Download the patch anyway?". The rebuild speed is learned from each rebuild, the download speed from each patch download.
 
 ## Partial files and resume
 - `<asset>.part` is always a prefix of the target APK, whichever source its bytes came from, so a delta or a full download can continue it.

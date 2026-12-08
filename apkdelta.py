@@ -9,7 +9,7 @@ Exit codes: 0 ok (including a declined prompt), 1 install failed, 2 preflight/us
 4 verification failed, 130 interrupted.
 """
 import argparse, datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
-import subprocess, sys, time, zlib
+import statistics, subprocess, sys, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
 try:
@@ -17,10 +17,20 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 REVISION_DATE = "2026-12-08"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
+LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
+MAX_DELTA_PCT = 90          # a delta must fetch at most this share of the bytes still needed
+RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unknown link leans to delta
+    "rtt_s": 1.0,           # one range request's setup and time to first byte
+    "bw_Bps": 200e3,        # download speed
+    "seed_Bps": 20e6,       # reading the installed APK through adb exec-out
+    "spawn_s": 0.3,         # one adb exec-out call
+    "rebuild_Bps": 5e6,     # apkpatch: target bytes rebuilt per second (adb reads, zstd, recompression)
+}
+EWMA = 0.25                 # weight of a new measurement in the stored average
 CHUNK = 1 << 20
 MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
 GIB = 1 << 30
@@ -66,6 +76,10 @@ def confirm(question):
 
 def mb(n):
     return f"{n / 1e6:.1f} MB"
+
+
+def rate(n):
+    return f"{n / 1e3:.0f} kB/s" if n < 1e6 else f"{n / 1e6:.1f} MB/s"
 
 
 def clean(text):
@@ -241,6 +255,8 @@ class Remote:
         self.url = None
         self.requests = 0
         self.bytes = 0
+        self.ttfb = []          # seconds from sending a request to its response headers
+        self.body = []          # (bytes, seconds) of each completed response body
 
     def stream(self, start, end, sink, tries=5):
         """Fetch bytes [start, end) with ONE Range header, calling sink(bytes). Resumes on error."""
@@ -256,7 +272,11 @@ class Remote:
                 req = urllib.request.Request(self.url, headers={
                     "Range": f"bytes={pos}-{end - 1}", "User-Agent": AGENT})
                 self.requests += 1
+                t0 = time.monotonic()
                 with urllib.request.urlopen(req, timeout=60) as r:
+                    t1 = time.monotonic()
+                    self.ttfb.append(t1 - t0)
+                    first = pos
                     if r.status != 206:
                         raise Fail(f"expected 206, got {r.status} (server ignored Range)")
                     cr = r.headers.get("Content-Range", "")
@@ -275,6 +295,8 @@ class Remote:
                             raise Fail(f"local write failed: {e}", 2)
                         pos += len(b)
                         self.bytes += len(b)
+                    if pos == end:
+                        self.body.append((pos - first, time.monotonic() - t1))
                 if pos < end:
                     raise urllib.error.URLError("short read")
             except NET_ERRORS as e:
@@ -369,12 +391,17 @@ class Seed:
             self.size = int(txt.split()[0])
         except (ValueError, IndexError):
             raise SeedFail(f"could not read size of {path} via adb stat; got {txt!r}")
+        self.spawns = []        # seconds per small exec-out read (mostly the call itself)
+        self.body = []          # (bytes, seconds) of each completed stream
 
     def _cmd(self, start, n):
         return f"tail -c +{start + 1} {shlex.quote(self.path)} | head -c {n}"
 
     def read(self, start, n):
+        t0 = time.monotonic()
         p = self.adb._run(["-s", self.adb.serial, "exec-out", self._cmd(start, n)])
+        if n <= MIN_COPY:
+            self.spawns.append(time.monotonic() - t0)
         if p.returncode != 0 or len(p.stdout) != n:
             raise SeedFail(f"seed read wrong: wanted {n}, got {len(p.stdout)} at {start}, rc {p.returncode}")
         return p.stdout
@@ -382,7 +409,7 @@ class Seed:
     def stream(self, start, end, sink):
         p = subprocess.Popen(self.adb.base() + ["exec-out", self._cmd(start, end - start)],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        got = 0
+        got, t0 = 0, time.monotonic()
         try:
             while got <= end - start:
                 b = p.stdout.read(CHUNK)
@@ -397,6 +424,7 @@ class Seed:
             if got != end - start or p.returncode != 0:
                 err = p.stderr.read(300).decode(errors="replace").strip()
                 raise SeedFail(f"seed stream wrong: wanted {end - start}, got {got}, rc {p.returncode}; stderr={err!r}")
+            self.body.append((got, time.monotonic() - t0))
         finally:
             if p.poll() is None:
                 p.kill()
@@ -487,6 +515,151 @@ def trim(segs, have):
             s = have
         out.append((k, s, e, c))
     return out
+
+
+# ---------------------------------------------------------------- is a delta worth it (cost model)
+
+class Rates:
+    """Link and device speeds for the cost model, kept in <cache root>/rates.json as moving averages.
+    APKDELTA_RATES="bw_Bps=150000,rtt_s=1.5" pins values (no learning for those keys)."""
+
+    def __init__(self, root):
+        self.path = os.path.join(os.path.abspath(root), "rates.json")
+        self.data = {k: v for k, v in read_json(self.path).items()
+                     if k in RATE_DEFAULTS and isinstance(v, (int, float)) and v > 0}
+        self.utc = read_json(self.path).get("utc")
+        self.pinned = {}
+        for item in filter(None, os.environ.get("APKDELTA_RATES", "").split(",")):
+            k, _, v = item.partition("=")
+            try:
+                if k.strip() in RATE_DEFAULTS and float(v) > 0:
+                    self.pinned[k.strip()] = float(v)
+                    continue
+            except ValueError:
+                pass
+            warn(f"APKDELTA_RATES: ignoring {clean(item)!r}")
+
+    def current(self, remote=None, seed=None):
+        """(rates, sources): pinned, else this run's samples (round trip, adb call), else stored, else default."""
+        r, src = {}, {}
+        for k, d in RATE_DEFAULTS.items():
+            if k in self.pinned:
+                r[k], src[k] = self.pinned[k], "pinned"
+            elif k in self.data:
+                r[k], src[k] = self.data[k], "measured"
+            else:
+                r[k], src[k] = d, "default"
+        for k, samples in (("rtt_s", remote.ttfb if remote else []), ("spawn_s", seed.spawns if seed else [])):
+            if k not in self.pinned and len(samples) >= 2:
+                r[k], src[k] = statistics.median(samples), "this run"
+        return r, src
+
+    def describe(self, remote=None, seed=None):
+        r, src = self.current(remote, seed)
+        return (f"round trip {r['rtt_s']:.2f} s ({src['rtt_s']}), download {rate(r['bw_Bps'])} ({src['bw_Bps']}), "
+                f"adb read {rate(r['seed_Bps'])} ({src['seed_Bps']}), adb call {r['spawn_s']:.2f} s "
+                f"({src['spawn_s']})" + (f"; stored {clean(self.utc)}" if self.utc else ""))
+
+    def learn(self, remote=None, seed=None):
+        new = {}
+        if remote and remote.ttfb:
+            new["rtt_s"] = statistics.median(remote.ttfb)
+        big = [(b, t) for b, t in (remote.body if remote else []) if b >= 256 * 1024 and t > 0]
+        if big:
+            new["bw_Bps"] = sum(b for b, _ in big) / sum(t for _, t in big)
+        if seed and seed.spawns:
+            new["spawn_s"] = statistics.median(seed.spawns)
+        big = [(b, t) for b, t in (seed.body if seed else []) if b >= (1 << 20) and t > 0]
+        if big:
+            new["seed_Bps"] = sum(b for b, _ in big) / sum(t for _, t in big)
+        self.update(new)
+
+    def update(self, new):
+        new = {k: v for k, v in new.items() if k not in self.pinned and v > 0}
+        if not new:
+            return
+        for k, v in new.items():
+            old = self.data.get(k)
+            self.data[k] = v if old is None else old + EWMA * (v - old)
+        self.utc = utcnow()
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            write_json(self.path, {**self.data, "utc": self.utc})
+        except OSError as e:
+            warn(f"could not save {self.path}: {e}")
+
+
+def cost(segs, r, w=LINK_WEIGHT):
+    """Seconds a plan costs: per range request its round trip plus w x its download time; per seed copy
+    one adb call plus its read time. Download time is weighted because the link is shared."""
+    t = 0.0
+    for k, s, e, _ in segs:
+        t += r["rtt_s"] + w * (e - s) / r["bw_Bps"] if k == "fetch" else r["spawn_s"] + (e - s) / r["seed_Bps"]
+    return t
+
+
+def _merge_fetches(segs):
+    out = []
+    for g in segs:
+        if g[0] == "fetch" and out and out[-1][0] == "fetch" and out[-1][2] == g[1]:
+            out[-1] = ("fetch", out[-1][1], g[2], None)
+        else:
+            out.append(g)
+    return out
+
+
+def coalesce(segs, r, w=LINK_WEIGHT):
+    """Fetch a seed copy instead when that is cheaper: it saves an adb call and, between two fetches, a
+    range request, at the price of downloading its bytes. Returns (segs, copies turned into fetches, bytes)."""
+    segs, n, nbytes = list(segs), 0, 0
+    changed = True
+    while changed:
+        changed = False
+        for i, (k, s, e, _) in enumerate(segs):
+            if k != "copy":
+                continue
+            nf = sum(1 for j in (i - 1, i + 1) if 0 <= j < len(segs) and segs[j][0] == "fetch")
+            as_copy = r["spawn_s"] + (e - s) / r["seed_Bps"]
+            as_fetch = r["rtt_s"] * (1 - nf) + w * (e - s) / r["bw_Bps"]
+            if as_fetch < as_copy:
+                segs[i] = ("fetch", s, e, None)
+                segs = _merge_fetches(segs)
+                n, nbytes, changed = n + 1, nbytes + e - s, True
+                break
+    return segs, n, nbytes
+
+
+def verdict(todo, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+    """(worth, reason) for a trimmed delta plan against one full download of the same bytes."""
+    left = sum(e - s for _, s, e, _ in todo)
+    fetch = sum(e - s for k, s, e, _ in todo if k == "fetch")
+    if not left:
+        return True, "nothing left to fetch"
+    pct = 100.0 * fetch / left
+    saved = left - fetch
+    benefit = w * saved / r["bw_Bps"]
+    overhead = cost(todo, r, w) - (r["rtt_s"] + w * fetch / r["bw_Bps"])
+    nf = sum(k == "fetch" for k, *_ in todo)
+    nc = len(todo) - nf
+    detail = (f"saves {mb(saved)}, ~{benefit:.0f} s of shared-link time (x{w:g}), for ~{overhead:.0f} s of "
+              f"{nf} range request(s) and {nc} adb read(s)")
+    if pct > max_pct:
+        return False, f"it would still fetch {pct:.0f}% of the bytes (limit {max_pct}%); {detail}"
+    if benefit <= overhead:
+        return False, detail
+    return True, detail
+
+
+def patch_verdict(patch, full, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+    """(worth, reason) for downloading a patch and rebuilding, against one full download."""
+    benefit = w * (full - patch) / r["bw_Bps"]
+    overhead = full / r["rebuild_Bps"]
+    pct = 100.0 * patch / full if full else 100.0
+    detail = (f"saves {mb(full - patch)}, ~{benefit:.0f} s of shared-link time (x{w:g}), "
+              f"for ~{overhead:.0f} s of rebuilding")
+    if pct > max_pct:
+        return False, f"the patch is {pct:.0f}% of the full APK (limit {max_pct}%); {detail}"
+    return benefit > overhead, detail
 
 
 # ---------------------------------------------------------------- signing certificate (display only)
@@ -1012,7 +1185,7 @@ def parse_args(argv):
     ap.add_argument("--dry-run", action="store_true", help="show the transfer plan and stop")
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--full", action="store_true", help="full download, no delta")
-    how.add_argument("--delta", action="store_true", help="try delta again after a recorded failure")
+    how.add_argument("--delta", action="store_true", help="use a delta even when the cost model prefers a full download, or after a recorded failure")
     ap.add_argument("--no-install", action="store_true", help="download and verify only")
     ap.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
     ap.add_argument("--dir", default=os.environ.get("APKDELTA_APKS") or os.path.expanduser("~/dev/apkdelta/apks"),
@@ -1026,6 +1199,14 @@ def parse_args(argv):
 
 def run(argv=None):
     a = parse_args(argv)
+    rates, ctx = Rates(a.dir), {}
+    try:
+        return flow(a, rates, ctx)
+    finally:
+        rates.learn(ctx.get("remote"), ctx.get("seed"))
+
+
+def flow(a, rates, ctx):
     log(colored(f"apkdelta {APP_VERSION} ({REVISION_DATE})  started {utcnow()}", "1"))
     if not a.app:
         log(f"usage: apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]\n"
@@ -1105,7 +1286,7 @@ def run(argv=None):
                 warn(f"cannot read the APK structure: {e}")
     else:
         size = rel["size"]
-        remote = Remote(rel["url"], token())
+        remote = ctx["remote"] = Remote(rel["url"], token())
         state = DeltaState(appdir)
         part = Partial(final, rel)
         if part.note:
@@ -1140,7 +1321,7 @@ def run(argv=None):
                 why = why or str(e)
         if not why:
             try:
-                seed = Seed(seed_path, adb)
+                seed = ctx["seed"] = Seed(seed_path, adb)
                 seed_entries = parse_zip(seed, seed.size)[0]
                 segs = plan(new[0], seed_entries, size)
                 if not any(k == "copy" for k, *_ in segs):
@@ -1151,6 +1332,24 @@ def run(argv=None):
                 if e.code == 3:
                     raise
                 segs, why = None, str(e)
+        if segs:
+            r = rates.current(remote, seed)[0]
+            log(f"  link      : {rates.describe(remote, seed)}")
+            merged, n, nbytes = coalesce(segs, r)
+            if any(k == "copy" for k, *_ in merged):
+                segs = merged
+                if n:
+                    log(f"  coalesce  : {n} seed cop{'y' if n == 1 else 'ies'} ({mb(nbytes)}) fetched instead, "
+                        f"saving adb calls and range requests")
+            worth, reason = verdict(trim(segs, part.have), r)
+            if segs is not merged:
+                worth, reason = False, "downloading every seed copy costs less than reading it over adb"
+            if worth:
+                log(f"  verdict   : delta {reason}")
+            elif a.delta:
+                log(f"  verdict   : full download would be cheaper ({reason}); --delta forces the delta")
+            else:
+                segs, why = None, f"delta not worth it: {reason}; --delta forces it"
         if first and new:
             certs = signer_certs(remote, *new)
         if part.have:

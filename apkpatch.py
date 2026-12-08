@@ -15,7 +15,7 @@ Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight/usage, 
 """
 import argparse, hashlib, json, lzma, os, re, shutil, subprocess, sys, tarfile, time, types, urllib.request, zlib
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 REVISION_DATE = "2026-12-08"
 CHUNK = 1 << 20
 MARGIN = 64 * 1024 * 1024
@@ -299,7 +299,7 @@ def find_patch(api, repo, app, vc):
     return rel
 
 
-def fetch_patch(rel, root):
+def fetch_patch(rel, root, rates=None):
     final = os.path.join(root, rel["tag"], rel["name"])
     os.makedirs(os.path.dirname(final), exist_ok=True)
     if os.path.exists(final) and ad.verify(final, rel["size"], rel["sha"]):
@@ -311,7 +311,12 @@ def fetch_patch(rel, root):
     if part.have == 0:
         part.restart()
     banner("Download patch")
-    ad.download(part, ad.Remote(rel["url"], rel["token"]), rel["size"])
+    remote = ad.Remote(rel["url"], rel["token"])
+    try:
+        ad.download(part, remote, rel["size"])
+    finally:
+        if rates:
+            rates.learn(remote)
     if not ad.verify(part.path, rel["size"], rel["sha"]):
         part.discard()
         raise Fail("downloaded patch does not match its release digest; removed it", 4)
@@ -371,6 +376,7 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=f"apkpatch {APP_VERSION} ({REVISION_DATE})")
     a = ap.parse_args(argv)
     log(f"apkpatch {APP_VERSION} ({REVISION_DATE})")
+    rates = ad.Rates(a.dir)
     if not a.patch and not a.repo:
         ap.error("give a PATCH file or --repo")
 
@@ -400,11 +406,22 @@ def main(argv=None):
                 f"the anchor is another build; after a manual update run --set-anchor URL")
             return 0
         log(f"  staged patch: {rel['tag']} ({mb(rel['size'])})")
+        question = f"Download {rel['name']} ({mb(rel['size'])}, resumable) to {a.patches}?"
         if rel["full"]:
             log(f"  bandwidth : {ad.savings(rel['size'], rel['full'])}")
-        if not confirm(f"Download {rel['name']} ({mb(rel['size'])}, resumable) to {a.patches}?"):
+            r, src = rates.current()
+            log(f"  link      : download {ad.rate(r['bw_Bps'])} ({src['bw_Bps']}), "
+                f"rebuild {ad.rate(r['rebuild_Bps'])} ({src['rebuild_Bps']})")
+            worth, reason = ad.patch_verdict(rel["size"], rel["full"], r)
+            if worth:
+                log(f"  verdict   : patch {reason}")
+            else:
+                warn(f"a full download looks cheaper: {reason}. apkpatch has no full-download path; "
+                     f"declining leaves the update to a manual install of the target build")
+                question = f"Download the patch anyway? {question}"
+        if not confirm(question):
             return 0
-        path = fetch_patch(rel, a.patches)
+        path = fetch_patch(rel, a.patches, rates)
 
     t = tarfile.open(path, "r:")
     man = json.loads(lzma.decompress(t.extractfile("manifest.json.xz").read()))
@@ -468,10 +485,12 @@ def main(argv=None):
     if not done:
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp)
+        t0 = time.monotonic()
         try:
             stats = build(t, man, seeds, part, tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+        rates.update({"rebuild_Bps": tg["size"] / max(time.monotonic() - t0, 1e-3)})
         banner("Verify")
         if not ad.verify(part, tg["size"], tg["sha256"]):
             os.remove(part)

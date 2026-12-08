@@ -22,7 +22,8 @@ apkdelta filen               # newest release: one prompt covers download and in
 apkdelta filen apk-7153fce-run6   # a given tag; works offline if cached
 ```
 
-Options: `--full`, `--delta`, `--no-install`, `--serial S`. Add an app by writing `apps/<app>.toml`.
+Options: `--full`, `--delta` (force a delta the cost model rejects), `--no-install`, `--serial S`.
+A delta is used only when it is cheaper than a full download (docs/design.md "Worth-it gate"). Add an app by writing `apps/<app>.toml`.
 
 Private repos (`private = true`, e.g. `amvc`) need a GitHub token: `gh auth login` once (`pkg install gh`),
 or `set -gx GH_TOKEN …` with a token that can read the repo.

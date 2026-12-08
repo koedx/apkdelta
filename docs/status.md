@@ -1,6 +1,7 @@
-# Status — 2026-12-08T06:20Z
+# Status — 2026-12-08T07:20Z
 
 ## UNVERIFIED claims
+- Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
 - apkpatch on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
@@ -30,6 +31,7 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - apkpatch from simulated Play splits of the 161.0a1 AAB (2016193655): 62.0 MB patch, byte-exact result in 10 s; zlib-ng refused at preflight.
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
+- 0.4.0 / 0.3.0 worth-it gate: 53 local tests pass (cost model, coalescing, rates file, forced and refused deltas in the mock flow).
 
 ## Verified in the workspace (Linux, not the tablet), 2026-11-29
 - 28 local tests pass (tests/).
@@ -46,6 +48,7 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 3. Rerun the same command with the network off: cached install.
 4. Full download and resume (154 MB): `apkdelta filen <tag> --full --no-install` on an uncached tag, Ctrl-C partway, rerun.
 5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
+6. Worth-it gate (0.4.0): `apkdelta filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apkdelta filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.

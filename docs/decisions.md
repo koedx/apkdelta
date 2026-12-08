@@ -100,3 +100,8 @@ What: patchgen encrypts each patch to the repo variable PATCH_AGE_RECIPIENT and 
 Why: The user chose a public patches repo (free standard runners) with encrypted patches (2026-12-07 plan, approved 2026-12-08). Mozilla's policy allows unaltered copies; a patch is a derived form, so it should not be publicly readable. age is small, packaged in Termux and Ubuntu, and needs no key server.
 Supersedes: plain `.apkpatch` assets and the `target-sha256:` / `target-url:` note lines.
 
+## 2026-12-08T09:20Z — Seed reads with dd skip= instead of tail -c + (apkdelta 0.4.1)
+What: Seed reads use `dd bs=65536 skip=K count=C` over whole blocks and trim in Python. Default adb call time 0.15 s; rates.json format 2 drops an older file's adb call time.
+Why: toybox `tail -c +N` reads and discards N bytes (tail.c has no lseek for `+N`). Tablet timing 2026-12-08T09:01Z of a 64 KiB read from the 151 MB filen APK: tail 0.15 / 0.69 / 1.06 s at offsets 0 / 75 MB / 150 MB; dd 0.16 / 0.14 / 0.13 s; bare `adb exec-out true` 0.11 s. The device's toybox is 0.8.0-android, whose dd predates `iflag=skip_bytes` (toybox commit 0d754b82, 2019-07-09), hence block alignment.
+Supersedes: the `tail -c +N | head -c M` seed read (design.md "Delta").
+

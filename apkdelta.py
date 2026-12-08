@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 REVISION_DATE = "2026-12-08"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -27,11 +27,13 @@ RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unkn
     "rtt_s": 1.0,           # one range request's setup and time to first byte
     "bw_Bps": 200e3,        # download speed
     "seed_Bps": 20e6,       # reading the installed APK through adb exec-out
-    "spawn_s": 0.3,         # one adb exec-out call
+    "spawn_s": 0.15,        # one adb exec-out call (tablet: 0.11-0.16 s, 2026-12-08)
     "rebuild_Bps": 5e6,     # apkpatch: target bytes rebuilt per second (adb reads, zstd, recompression)
 }
 EWMA = 0.25                 # weight of a new measurement in the stored average
+RATES_FORMAT = 2            # 2: spawn_s measured with dd seed reads (format 1 included tail's skip time)
 CHUNK = 1 << 20
+SEED_BS = 65536             # dd block size for seed reads; skip= seeks, so a read costs the same at any offset
 MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
 GIB = 1 << 30
 AGENT = f"apkdelta/{APP_VERSION}"
@@ -395,31 +397,40 @@ class Seed:
         self.body = []          # (bytes, seconds) of each completed stream
 
     def _cmd(self, start, n):
-        return f"tail -c +{start + 1} {shlex.quote(self.path)} | head -c {n}"
+        """dd reading whole blocks around [start, start+n), and how many leading bytes to drop.
+        toybox `tail -c +N` reads through the first N bytes; dd's skip= seeks. Block-aligned because the
+        tablet's toybox 0.8.0 dd has no iflag=skip_bytes."""
+        skip, head = divmod(start, SEED_BS)
+        count = -(-(head + n) // SEED_BS)
+        return f"dd if={shlex.quote(self.path)} bs={SEED_BS} skip={skip} count={count} 2>/dev/null", head
 
     def read(self, start, n):
         t0 = time.monotonic()
-        p = self.adb._run(["-s", self.adb.serial, "exec-out", self._cmd(start, n)])
+        cmd, head = self._cmd(start, n)
+        p = self.adb._run(["-s", self.adb.serial, "exec-out", cmd])
         if n <= MIN_COPY:
             self.spawns.append(time.monotonic() - t0)
-        if p.returncode != 0 or len(p.stdout) != n:
-            raise SeedFail(f"seed read wrong: wanted {n}, got {len(p.stdout)} at {start}, rc {p.returncode}")
-        return p.stdout
+        data = p.stdout[head:head + n]
+        if p.returncode != 0 or len(data) != n:
+            raise SeedFail(f"seed read wrong: wanted {n}, got {len(data)} at {start}, rc {p.returncode}")
+        return data
 
     def stream(self, start, end, sink):
-        p = subprocess.Popen(self.adb.base() + ["exec-out", self._cmd(start, end - start)],
+        cmd, drop = self._cmd(start, end - start)
+        p = subprocess.Popen(self.adb.base() + ["exec-out", cmd],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         got, t0 = 0, time.monotonic()
         try:
-            while got <= end - start:
+            while True:
                 b = p.stdout.read(CHUNK)
                 if not b:
                     break
-                got += len(b)
-                if got <= end - start:
+                if drop:
+                    b, drop = b[drop:], max(drop - len(b), 0)
+                b = b[:end - start - got]       # whole blocks: bytes past the end are read and discarded
+                if b:
+                    got += len(b)
                     sink(b)
-            if got > end - start:
-                raise SeedFail(f"seed stream returned more than the {end - start} bytes asked for")
             p.wait()
             if got != end - start or p.returncode != 0:
                 err = p.stderr.read(300).decode(errors="replace").strip()
@@ -525,8 +536,11 @@ class Rates:
 
     def __init__(self, root):
         self.path = os.path.join(os.path.abspath(root), "rates.json")
-        self.data = {k: v for k, v in read_json(self.path).items()
+        stored = read_json(self.path)
+        self.data = {k: v for k, v in stored.items()
                      if k in RATE_DEFAULTS and isinstance(v, (int, float)) and v > 0}
+        if stored.get("format") != RATES_FORMAT:
+            self.data.pop("spawn_s", None)
         self.utc = read_json(self.path).get("utc")
         self.pinned = {}
         for item in filter(None, os.environ.get("APKDELTA_RATES", "").split(",")):
@@ -584,7 +598,7 @@ class Rates:
         self.utc = utcnow()
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            write_json(self.path, {**self.data, "utc": self.utc})
+            write_json(self.path, {**self.data, "format": RATES_FORMAT, "utc": self.utc})
         except OSError as e:
             warn(f"could not save {self.path}: {e}")
 

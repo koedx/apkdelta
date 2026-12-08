@@ -39,8 +39,9 @@ if verb == "shell":
     elif cmd.startswith("dumpsys"): print("    versionName=1.0")
     else: sys.exit("unknown shell command " + cmd)
 elif verb == "exec-out":
-    m = re.fullmatch(r"tail -c \+(\d+) \S+ \| head -c (\d+)", rest[0])
-    start, n = int(m.group(1)) - 1, int(m.group(2))
+    m = re.fullmatch(r"dd if=\S+ bs=(\d+) skip=(\d+) count=(\d+) 2>/dev/null", rest[0])
+    bs, skip, count = (int(g) for g in m.groups())
+    start, n = bs * skip, bs * count
     data = open(apk, "rb").read()[start:start + n]
     limit = int(env.get("FAKE_TRUNCATE_OVER", "0"))
     if limit and n > limit: data = b"x" * (limit // 2)
@@ -653,6 +654,29 @@ class Gate(Base):
         saved = ad.read_json(os.path.join(self.cache, "rates.json"))
         self.assertIn("bw_Bps", saved)
         self.assertNotIn("rtt_s", saved)         # pinned
+
+
+class SeedReads(Base):
+    def test_unaligned_reads_and_streams(self):
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stderr(io.StringIO()):
+            adb = ad.Adb()
+            seed = ad.Seed("/data/app/x==/base.apk", adb)
+            for start, n in ((0, 10), (65530, 20), (123457, 200_000), (len(self.v1) - 5, 5)):
+                self.assertEqual(seed.read(start, n), self.v1[start:start + n])
+                buf = bytearray()
+                seed.stream(start, start + n, buf.extend)
+                self.assertEqual(bytes(buf), self.v1[start:start + n])
+            with self.assertRaises(ad.SeedFail):
+                seed.read(len(self.v1) - 5, 6)          # past the end: short, not padded
+
+    def test_format_1_rates_drop_the_adb_call_time(self):
+        os.makedirs(self.cache)
+        with open(os.path.join(self.cache, "rates.json"), "w") as f:
+            json.dump({"spawn_s": 0.93, "bw_Bps": 300000}, f)
+        with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
+            r = ad.Rates(self.cache)
+        self.assertNotIn("spawn_s", r.data)
+        self.assertEqual(r.data["bw_Bps"], 300000)
 
 
 if __name__ == "__main__":

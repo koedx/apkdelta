@@ -1,6 +1,7 @@
-# Status — 2026-12-08T08:10Z
+# Status — 2026-12-08T09:20Z
 
 ## UNVERIFIED claims
+- apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.
 - Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
 - apkpatch on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
@@ -24,6 +25,7 @@
 | 6 install counter (0.2.1): cached run 8 reinstalled; live ticking seen by the user; adb install took 0:24 | pass | 2026-12-02T09:44Z |
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 | 10 worth-it gate dry runs (0.4.0), filen run9 over the installed build: delta would fetch 97-98% (3.3-3.8 MB saved for 9-13 range requests), refused by the 90% limit; a pinned 50 MB/s link refused it because every seed copy was cheaper to download; rates.json stored after the first run | pass | 2026-12-08T07:54Z |
+| 11 seed read timing (toybox 0.8.0-android): 64 KiB at 0 / 75 MB / 150 MB took 0.15 / 0.69 / 1.06 s with `tail -c +N`, 0.16 / 0.14 / 0.13 s with `dd skip=`; bare exec-out 0.11 s. Led to the dd reader in 0.4.1 | pass | 2026-12-08T09:01Z |
 | 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
@@ -43,7 +45,6 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - Both source bugs reproduced against filen_delta.py (spec 17) with a mock server: a rerun after interruption truncates the .part; a complete bad .part fails forever with --full without fetching anything.
 
 ## Known issues
-- Seed reads cost time proportional to their offset: toybox `tail -c +N` reads and discards the first N bytes (no lseek for `+N`; checked in toybox's tail.c). On the tablet, a small read near the end of the 151 MB filen APK took about 0.93 s, which the cost model records as "adb call" time. Fix pending a tablet timing of `dd skip=` (lseek) against `tail` and the device's toybox version.
 - After a seed failure rolls the partial back, `.part.json` keeps `seed: true` even when no seed bytes remain (found by reading the code). If a later run's verification of that partial failed, state.json would blame seed bytes. Not fixed.
 
 ## Tablet test plan (parity with filen_delta)

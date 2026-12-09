@@ -626,6 +626,43 @@ class CostModel(unittest.TestCase):
         self.assertFalse(ad.patch_verdict(60 * MB, 137 * MB, dict(R, bw_Bps=100e6))[0])
 
 
+class ProgressLine(unittest.TestCase):
+    """Speed over a moving window and an ETA that counts down once a second (fake clock, no thread)."""
+
+    def setUp(self):
+        self.now = 100.0
+        self.p = ad.Progress(10_000_000, "downloading", tty=False, clock=lambda: self.now)
+
+    def feed(self, seconds, bps):
+        for _ in range(seconds):
+            self.now += 1
+            self.p.done += bps
+            self.p.speed(self.now)
+
+    def test_steady_link_counts_down_one_second_per_tick(self):
+        self.feed(5, 100_000)
+        etas = []
+        for _ in range(3):
+            self.now += 1
+            self.p.done += 100_000
+            etas.append(self.p.line(self.now).rsplit("ETA ", 1)[1])
+        self.assertEqual(etas, ["1m34s", "1m33s", "1m32s"])
+
+    def test_speed_forgets_older_than_window(self):
+        self.feed(20, 1_000_000 // 10)      # 0.1 MB/s for 20 s
+        self.feed(12, 500_000)               # then 0.5 MB/s
+        self.assertAlmostEqual(self.p.speed(self.now), 500_000, delta=50_000)
+
+    def test_stall_is_shown(self):
+        self.feed(3, 100_000)
+        self.now += ad.Progress.WINDOW + 1   # nothing arrives for longer than the window
+        self.assertIn("stalled", self.p.line(self.now))
+
+    def test_done(self):
+        self.p.done = self.p.total
+        self.assertTrue(self.p.line(self.now + 1).endswith("ETA 0m00s"))
+
+
 class RatesFile(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

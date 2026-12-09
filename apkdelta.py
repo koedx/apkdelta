@@ -7,7 +7,7 @@ fetches of what changed, then verified against the release asset's SHA-256 diges
 Logs go to stderr.
 """
 import datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
-import statistics, subprocess, sys, time, zlib
+import collections, statistics, subprocess, sys, threading, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
 try:
@@ -15,8 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.6.0"
-REVISION_DATE = "2026-12-08"
+APP_VERSION = "0.6.1"
+REVISION_DATE = "2026-12-09"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -31,6 +31,7 @@ RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unkn
 EWMA = 0.25                 # weight of a new measurement in the stored average
 RATES_FORMAT = 2            # 2: spawn_s measured with dd seed reads (format 1 included tail's skip time)
 CHUNK = 1 << 20
+NET_CHUNK = 16 << 10   # network reads: small, so progress moves smoothly even on a slow link
 SEED_BS = 65536             # dd block size for seed reads; skip= seeks, so a read costs the same at any offset
 MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
 GIB = 1 << 30
@@ -39,8 +40,19 @@ LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")
 NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
 
 
+# Terminal output is shared with a progress ticker thread: both write under _OUT, and a message
+# logged while a progress line is open first ends that line (the ticker redraws it below).
+_OUT = threading.RLock()
+_line_open = False
+
+
 def log(msg=""):
-    print(msg, file=sys.stderr, flush=True)
+    global _line_open
+    with _OUT:
+        if _line_open:
+            sys.stderr.write("\n")
+            _line_open = False
+        print(msg, file=sys.stderr, flush=True)
 
 
 def colored(msg, code):
@@ -98,38 +110,83 @@ class SeedFail(Fail):
 
 
 class Progress:
-    """Visible progress: bar, percent, bytes, speed, ETA. \\r-redraw on a terminal, a line per 10% otherwise."""
-    def __init__(self, total, label, start=0):
-        self.total, self.label, self.done, self.base = total, label, start, start
-        self.t0 = self.last = time.monotonic()
-        self.tty, self.step, self.open = sys.stderr.isatty(), -1, False
+    """Visible progress: bar, percent, bytes, speed, ETA. On a terminal a ticker thread redraws the
+    line every TICK seconds, also while no bytes arrive (a stall shows as falling speed); elsewhere a
+    line per 10%. Speed is measured over the last WINDOW seconds, so the ETA counts down smoothly."""
+    TICK, WINDOW = 1.0, 10.0
+
+    def __init__(self, total, label, start=0, tty=None, clock=time.monotonic):
+        self.total, self.label, self.done = total, label, start
+        self.clock = clock
+        self.samples = collections.deque([(clock(), start)])
+        self.tty = sys.stderr.isatty() if tty is None else tty
+        self.step = -1
+        self.stop = None        # threading.Event while the ticker runs
 
     def add(self, n):
         self.done += n
-        now = time.monotonic()
-        if now - self.last >= 0.5 or self.done >= self.total:
-            self.last = now
-            self._show(now)
+        if not self.tty:
+            self._show()
+        elif self.done >= self.total:
+            self._show()        # the final 100% line at once, not up to a tick later
+        elif self.stop is None:
+            self._show()
+            self.stop = threading.Event()
+            threading.Thread(target=self._tick, args=(self.stop,), daemon=True).start()
 
-    def _show(self, now):
+    def _tick(self, stop):
+        while not stop.wait(self.TICK):
+            self._show(stop)
+
+    def speed(self, now):
+        """Bytes per second over the last WINDOW seconds (since the start, until WINDOW has passed)."""
+        self.samples.append((now, self.done))
+        while len(self.samples) > 2 and now - self.samples[1][0] >= self.WINDOW:
+            self.samples.popleft()
+        t, d = self.samples[0]
+        return (self.done - d) / (now - t) if now > t else 0.0
+
+    def line(self, now):
         pct = 100.0 * self.done / self.total if self.total else 100.0
-        rate = (self.done - self.base) / max(now - self.t0, 1e-6)
-        eta = (self.total - self.done) / rate if rate > 0 else 0
-        line = (f"  {self.label} [{'#' * int(pct // 5):<20}] {pct:5.1f}%  "
-                f"{self.done / 1e6:.1f}/{mb(self.total)}  {rate / 1e6:.2f} MB/s  ETA {int(eta // 60)}m{int(eta % 60):02d}s")
-        if self.tty:
-            sys.stderr.write("\r" + line + "\x1b[K")
-            sys.stderr.flush()
-            self.open = True
-        elif int(pct // 10) != self.step:
-            self.step = int(pct // 10)
-            log(line)
+        bps = self.speed(now)
+        left = max(self.total - self.done, 0)
+        if not left:
+            eta = "ETA 0m00s"
+        elif bps > 0:
+            e = int(left / bps + 0.5)
+            eta = f"ETA {e // 60}m{e % 60:02d}s"
+        else:
+            eta = "ETA --m--s (stalled)"
+        return (f"  {self.label} [{'#' * int(pct // 5):<20}] {pct:5.1f}%  "
+                f"{self.done / 1e6:.1f}/{mb(self.total)}  {bps / 1e6:.2f} MB/s  {eta}")
+
+    def _show(self, ticker=None):
+        global _line_open
+        with _OUT:
+            if ticker is not None and ticker.is_set():
+                return          # finish() ran meanwhile: don't redraw a closed line
+            text = self.line(self.clock())
+            if self.tty:
+                sys.stderr.write("\r" + text + "\x1b[K")
+                sys.stderr.flush()
+                _line_open = True
+            else:
+                pct = 100.0 * self.done / self.total if self.total else 100.0
+                if int(pct // 10) != self.step:
+                    self.step = int(pct // 10)
+                    log(text)
 
     def finish(self):
-        """End an in-place line so that the next log message starts on its own line."""
-        if self.open:
-            log()
-            self.open = False
+        """Stop the ticker and end the progress line, so that the next message starts on its own line."""
+        global _line_open
+        if self.stop is not None:
+            self.stop.set()
+            self.stop = None
+        with _OUT:
+            if _line_open:
+                sys.stderr.write("\n")
+                sys.stderr.flush()
+                _line_open = False
 
 
 # ---------------------------------------------------------------- per-app config
@@ -302,7 +359,7 @@ class Remote:
                         raise Fail(f"unexpected Content-Range '{cr}' for start {pos}")
                     while pos < end:
                         try:
-                            b = r.read(min(CHUNK, end - pos))
+                            b = r.read(min(NET_CHUNK, end - pos))
                         except NET_ERRORS as e:
                             raise urllib.error.URLError(e)
                         if not b:

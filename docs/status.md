@@ -1,6 +1,7 @@
-# Status — 2026-12-08T10:55Z
+# Status — 2026-12-09T07:20Z
 
 ## UNVERIFIED claims
+- apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; `check`'s `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb) and the `dumpsys package | grep` versionName/versionCode parse on Android 10; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3); `apd apply` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.

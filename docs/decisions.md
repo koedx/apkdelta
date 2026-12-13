@@ -75,3 +75,8 @@ What: apps/amvc.toml no longer sets `private = true`: koedx/amvc is public (amvc
 Why: The user decided (2026-12-06, softfog D-003) that shipped apps update from stable releases by default with a hidden dev channel, and that release rules live in apkdelta's docs for softfog and the apps to link.
 Supersedes: amvc as a private repo (D-062 in amvc; the private setup of 2026-12-04 here).
 
+
+## 2026-12-13T08:10Z — Reopen the app after installing it (0.3.0)
+What: Before `adb install` apkdelta checks whether the app has a process (`pidof`); after a successful install it opens the app again if it was running (`monkey` with the launcher category). `--open` always opens it, `--no-open` never does.
+Why: User request (2026-12-13, tbdm thread): an update closes the app and it has to be reopened by hand. adb may start activities, which an app can't do for itself from the background on Android 10+; the fix belongs in the user's own tool. Only a running app is reopened, so installing something not in use doesn't pull it to the front.
+Supersedes: nothing.

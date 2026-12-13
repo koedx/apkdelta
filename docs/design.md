@@ -31,7 +31,7 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 - Order used by the in-app updater: version, then stable above dev builds of the same version, then run number. apkdelta's `run-number` rule sorts a `v*` release (no `-runN` suffix) below every dev build, which is right for a developer's tool that follows dev builds.
 
 ## Usage
-`apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
+`apkdelta <app> [tag] [--dry-run] [--full|--delta] [--no-install] [--open|--no-open] [--serial S]`. Without a tag the network is needed. Exit codes: 0 ok (also a declined prompt), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 130 interrupted.
 
 ## Cache
 `~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`); `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
@@ -42,7 +42,8 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 3. Plan: free space (bytes still to write + 64 MB), delta or full, bytes to fetch, fallback cost, target path. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed.
 4. One `[y/N]` covers download and install (download only with `--no-install`; install only for a cached APK). `--dry-run` stops before it and writes nothing.
 5. Transfer, verify, `adb install -r` (streamed) with a live elapsed counter (a terminal redraws one line every second; otherwise a plain line every 10 s; adb's own output is shown after it ends, with the total time), show path, versionName, primaryCpuAbi, lastUpdateTime.
-6. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
+6. Android stops an app while it replaces it and never reopens it. If the app was running before the install (`pidof`), apkdelta opens it again afterwards with `monkey -p <pkg> -c android.intent.category.LAUNCHER 1`; `--open` always opens it, `--no-open` never does.
+7. After a successful install, offer to delete cached files in older tag directories (by file time) behind one `[y/N]`. Nothing is pruned otherwise.
 
 ## Delta
 - Seed: the installed base.apk, read with `adb exec-out "tail -c +N file | head -c M"`.

@@ -1,6 +1,7 @@
-# Status — 2026-12-02T11:05Z
+# Status — 2026-12-13T08:10Z
 
 ## UNVERIFIED claims
+- Reopening after install (0.3.0): `pidof` and `monkey` over loopback adb on the tablet open the app again. Test: `apkdelta tbdm` with TBxDM open.
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.

@@ -1,6 +1,7 @@
-# Status — 2026-12-18T08:40Z
+# Status — 2026-12-18T10:20Z
 
 ## UNVERIFIED claims
+- `bin/apd` on the tablet: its `#!/bin/sh` line relies on termux-exec rewriting `/bin/sh` to Termux's shell (Termux has no `/bin/sh`); tested here with dash and through a link on PATH.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it); the completion file in the tablet's fish 4.9.x (tested with fish 4.9.3 here).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; `check`'s `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb) and the `dumpsys package | grep` versionName/versionCode parse on Android 10; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
@@ -56,6 +57,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
 - apkpatch 0.4.0 encryption: 58 local tests pass (encrypted round trip, wrong or missing identity, refusal without a recipient, neutral notes).
+- apd 0.7.1: `bin/apd` launcher, 5 tests (through a link on PATH, arguments and exit code, `-I` isolation, `APKDELTA_HOME`, executable bit); 108 local tests pass.
 - apd 0.7.0 (verbs `check`/`upgrade`/`install`/`anchor` with aliases `c`/`u`,`up`/`i`/`a`, `install FILE`, `check` table, `upgrade` menu, fish completions): 103 local tests pass, 9 of them on completions (5 run fish 4.9.3).
 - apd 0.6.0 (one command with verbs): 86 local tests pass, including batch update (one prompt, a failing app does not stop the others, one cleanup prompt across apps), a patches app updated end to end (mkpatch patch served by the mock GitHub, rebuilt byte-exact over the fake adb, installed, anchor call), `apd apply` plain and encrypted, and an app named `check`.
 - 0.5.0 `--check`: 76 local tests pass (update, up to date with no range request, hashing fallback, unknown build, not installed, no adb, cached, recorded delta failure, error precedence, all apps by default, patches app: staged, current, anchored elsewhere, refused by `apkdelta <app>`).
@@ -87,8 +89,8 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 3. DONE (local tests; tablet run is test 7): `apkdelta --check [app ...]` in apkdelta 0.5.0 (2026-12-08T10:05Z, decisions.md).
 3a. DONE (local tests; tablet runs are tests 1-9): one command `apd` with verbs replaces `apkdelta` and `apkpatch` (apd 0.6.0, 2026-12-08T10:55Z, decisions.md).
 3b. DONE (local tests): package-manager verbs, aliases, `check` table, `upgrade` menu, fish completions (apd 0.7.0, 2026-12-18T08:40Z, decisions.md).
-3c. Pending the user's yes: apd as an executable on PATH (`~/.local/bin/apd`, a POSIX sh launcher running `python3 -I apd.py`) replacing the fish function; dotfiles adds `~/.local/bin` to PATH and updates D-032's example.
+3c. DONE (local tests): `bin/apd` launcher on PATH replaces the `apd` fish function (apd 0.7.1, 2026-12-18T10:20Z, decisions.md); dotfiles `conf.d/path.fish` puts `~/.local/bin` on PATH.
 4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (pin `@patches` until merge). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by `apd install FILE` or `apd anchor`).
-5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; replace the `apkdelta.fish` and `apkpatch.fish` links with `apd.fish` and link the completion file; `apd install` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd upgrade fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7, 8 and 9; then merge `patches` into `main` and record the tablet tests above.
+5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; remove the `apkdelta.fish` and `apkpatch.fish` function links, link `bin/apd` into `~/.local/bin` and the completion file (README); `apd install` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd upgrade fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7, 8 and 9; then merge `patches` into `main` and record the tablet tests above.
 6. Patch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus

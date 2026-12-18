@@ -4,7 +4,7 @@
 One command, `apd` (APK delta), with verbs; Python 3.11+ standard library only. The project and repo keep the name apkdelta.
 - `apd.py`: the command line: verbs, the per-app survey, batches and prompts. Logs go to stderr; stdout carries the path of each verified APK (`check`: the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
 - `apkdelta.py`: range-delta engine and everything the verbs share (config, releases, adb, rates and the worth-it gate, cache, transfer, install). `apkpatch.py`: binary-patch engine (load, prepare, execute, anchor). Neither has a command line of its own.
-- `apd.fish`: the `apd` fish function; passes arguments through. `APKDELTA_HOME` overrides the clone path (default ~/dev/apkdelta/repo).
+- `bin/apd`: POSIX sh launcher, linked as `~/.local/bin/apd` (the XDG place for a user's executables; dotfiles puts it on PATH). Finds the clone through the link (`APKDELTA_HOME` overrides) and runs `python3 -I apd.py`, so apd works from any shell, script or scheduled job, not only fish.
 - `completions/fish/apd.fish`: tab completions, linked into `~/.config/fish/completions/` (see Completions).
 - `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
 - `patchgen/`: makes patches, plus the CI driver and reusable workflow.

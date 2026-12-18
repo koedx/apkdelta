@@ -1,0 +1,15 @@
+#!/bin/sh
+# apd launcher (koedx/apkdelta): runs apd.py with python3 -I (ignore PYTHON* variables and the user's
+# site-packages). Link it into a directory on PATH: ln -s ~/dev/apkdelta/repo/bin/apd ~/.local/bin/apd
+# APKDELTA_HOME overrides the clone; otherwise it is found through the link.
+if [ -n "$APKDELTA_HOME" ]; then
+    home=$APKDELTA_HOME
+else
+    self=$(readlink -f "$0" 2>/dev/null) || self=$0
+    home=$(dirname "$(dirname "$self")")
+fi
+if [ ! -f "$home/apd.py" ]; then
+    echo "apd: missing $home/apd.py (set APKDELTA_HOME to the clone)" >&2
+    exit 2
+fi
+exec python3 -I "$home/apd.py" "$@"

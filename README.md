@@ -10,11 +10,12 @@ Needs `python` (3.11 or newer), `android-tools` and `git`; for patches apps also
 
 ```fish
 git clone --progress https://github.com/koedx/apkdelta ~/dev/apkdelta/repo
-mkdir -pv ~/.config/fish/functions
-ln -sv ~/dev/apkdelta/repo/apd.fish ~/.config/fish/functions/apd.fish
-mkdir -pv ~/.config/fish/completions
+mkdir -pv ~/.local/bin ~/.config/fish/completions
+ln -sv ~/dev/apkdelta/repo/bin/apd ~/.local/bin/apd
 ln -sv ~/dev/apkdelta/repo/completions/fish/apd.fish ~/.config/fish/completions/apd.fish
 ```
+
+`~/.local/bin` must be on PATH (koedx/dotfiles `conf.d/path.fish` does it; otherwise `fish_add_path ~/.local/bin`).
 
 ## Use
 

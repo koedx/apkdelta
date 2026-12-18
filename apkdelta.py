@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.9.0"
 REVISION_DATE = "2026-12-18"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -1271,6 +1271,7 @@ def install(a, pkg, apk):
         adb = Adb(a.serial)
     except SeedFail as e:
         raise Fail(f"{e}; APK kept at {apk}", 1)
+    was_running = app_running(adb, pkg)
     cmd = adb.base() + ["install", "-r", apk]
     log(f"  running: {shlex.join(cmd)}")
     rc = run_with_counter(cmd)
@@ -1282,6 +1283,33 @@ def install(a, pkg, apk):
         log(adb.text(f"dumpsys package {pkg} | grep -E 'versionName|primaryCpuAbi|lastUpdateTime'"))
     except SeedFail as e:
         warn(f"installed, but reading package details failed: {e}")
+    reopen(getattr(a, "reopen", None), adb, pkg, was_running)
+
+
+def should_reopen(choice, was_running):
+    """--open always, --no-open never, otherwise only an app that was running (Android stops it to install)."""
+    return {"always": True, "never": False}.get(choice, was_running)
+
+
+def app_running(adb, pkg):
+    """True when the app has a process; unknown counts as not running."""
+    try:
+        return bool(adb.text(f"pidof {shlex.quote(pkg)} || true").strip())
+    except SeedFail as e:
+        warn(f"couldn't tell whether {pkg} is running: {e}")
+        return False
+
+
+def reopen(choice, adb, pkg, was_running):
+    """Android stops an app while it replaces it and never reopens it; adb may start it again."""
+    if not should_reopen(choice, was_running):
+        log(f"\n  not reopening {pkg} ({'--no-open' if choice == 'never' else 'it was not running'})")
+        return
+    try:
+        adb.text(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true")
+        log(f"\n  reopened {pkg}")
+    except SeedFail as e:
+        warn(f"installed, but reopening {pkg} failed: {e}")
 
 
 CACHE_SUFFIXES = (".apk", ".apk.sha256", ".part", ".part.json", ".sha256")

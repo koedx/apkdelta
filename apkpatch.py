@@ -424,7 +424,7 @@ def prepare(p, adb, seed_apks, root, no_install, app=None):
                                  seeds=seeds, done=done, steps=steps)
 
 
-def execute(p, pl, adb, no_install, rates):
+def execute(p, pl, adb, no_install, rates, reopen=None):
     """Rebuild (unless already built), verify, and install unless no_install. Returns the APK path."""
     tg = p.tg
     if not pl.done:
@@ -449,7 +449,7 @@ def execute(p, pl, adb, no_install, rates):
         log(f"  bandwidth: {ad.savings(used, tg['size'])} (patch"
             + (f" + {mb(stats['fetched'])} fetched by range" if stats.get("fetched") else "") + ")")
     if not no_install:
-        ad.install(types.SimpleNamespace(serial=adb.serial), p.pkg, pl.final)
+        ad.install(types.SimpleNamespace(serial=adb.serial, reopen=reopen), p.pkg, pl.final)
     return pl.final
 
 

@@ -24,6 +24,7 @@ apd list                       # (l, ls) configured apps, installed build, cache
 apd check                      # (c) table: installed, target, full vs fetch size, saving; exit 100 if any
 apd upgrade                    # (u, up) pick from a numbered menu which apps to upgrade
 apd upgrade filen --dry-run    # one app's plan, then stop
+apd upgrade --open             # reopen apps after installing (default: only those that were running)
 apd install filen apk-7153fce-run6   # (i) a given tag; works offline if cached
 apd install ./x.apkpatch.age   # a local patch file
 apd <verb> -h                  # a verb's options; Tab completes verbs, apps, cached tags, options

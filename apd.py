@@ -315,7 +315,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
         pl = ap.prepare(p, adb, [], a.dir, a.no_install, app=name)
         if pl is None:
             return None
-        final = ap.execute(p, pl, adb, a.no_install, rates)
+        final = ap.execute(p, pl, adb, a.no_install, rates, a.reopen)
         if not a.no_install:
             ap.set_anchor(adb, pkg, repo, name, p.tg["url"], p.tg["sha256"], p.tg["versionCode"])
             job.cleanup = ap.cleanup_files(p, final)
@@ -604,7 +604,7 @@ def install_patch_file(a, rates):
     if not confirm(", ".join(steps).capitalize() + "?"):
         log("  declined; nothing changed")
         return 0
-    final = ap.execute(p, pl, adb, a.no_install, rates)
+    final = ap.execute(p, pl, adb, a.no_install, rates, a.reopen)
     print(final, flush=True)
     if a.no_install:
         return 0
@@ -640,6 +640,11 @@ def top_parser():
     act = argparse.ArgumentParser(add_help=False)
     act.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     act.add_argument("--no-install", action="store_true", help="download (and rebuild) and verify only")
+    opening = act.add_mutually_exclusive_group()
+    opening.add_argument("--open", dest="reopen", action="store_const", const="always",
+                         help="open the app after installing (default: only if it was running)")
+    opening.add_argument("--no-open", dest="reopen", action="store_const", const="never",
+                         help="don't open the app after installing")
 
     top = argparse.ArgumentParser(prog="apd", description="Check, upgrade and install APKs over a constrained "
                                   "connection (range deltas or binary patches).")
@@ -672,7 +677,7 @@ def top_parser():
 def parse_args(argv):
     a = top_parser().parse_args(argv)
     for k, v in (("full", False), ("delta", False), ("dry_run", False), ("no_install", False),
-                 ("seed_apk", []), ("no_anchor", False), ("tag", None)):
+                 ("seed_apk", []), ("no_anchor", False), ("tag", None), ("reopen", None)):
         if not hasattr(a, k):
             setattr(a, k, v)
     return a

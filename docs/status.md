@@ -1,4 +1,4 @@
-# Status — 2026-12-18T10:30Z
+# Status — 2026-12-18T10:32Z
 
 ## UNVERIFIED claims
 - `bin/apd` on the tablet: its `#!/bin/sh` line relies on termux-exec rewriting `/bin/sh` to Termux's shell (Termux has no `/bin/sh`); tested here with dash and through a link on PATH.
@@ -12,6 +12,7 @@
 - The patch engine on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
+- Reopening after install (apd 0.9.0, ported from apkdelta 0.3.0): `pidof` and `monkey` over loopback adb on the tablet open the app again. Test: `apd upgrade tbdm` with TBxDM open.
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
@@ -58,6 +59,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
 - apkpatch 0.4.0 encryption: 58 local tests pass (encrypted round trip, wrong or missing identity, refusal without a recipient, neutral notes).
+- apd 0.9.0: merged `patches` into `main`; reopen after install ported from apkdelta 0.3.0 (`--open`/`--no-open` on `upgrade` and `install`, also for patches apps; 3 tests, one through the patches path); 119 local tests pass.
 - apd 0.8.0: `list` (`l`, `ls`), 6 tests (offline with a closed API address, aliases and names, verified cached tags, not installed and no adb, broken config row with exit 2, unknown app and empty config) and 3 completion cases; 114 local tests pass.
 - apd 0.7.1: `bin/apd` launcher, 5 tests (through a link on PATH, arguments and exit code, `-I` isolation, `APKDELTA_HOME`, executable bit); 108 local tests pass.
 - apd 0.7.0 (verbs `check`/`upgrade`/`install`/`anchor` with aliases `c`/`u`,`up`/`i`/`a`, `install FILE`, `check` table, `upgrade` menu, fish completions): 103 local tests pass, 9 of them on completions (5 run fish 4.9.3).

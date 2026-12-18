@@ -104,5 +104,7 @@ complete -c apd -n '__apd_verb_is check upgrade install' -l full -d 'Full downlo
 complete -c apd -n '__apd_verb_is check upgrade install' -l delta -d 'Delta even when a full download looks cheaper'
 complete -c apd -n '__apd_verb_is upgrade install' -l dry-run -d 'Show the plan and stop'
 complete -c apd -n '__apd_verb_is upgrade install' -l no-install -d 'Download (and rebuild) and verify only'
+complete -c apd -n '__apd_verb_is upgrade install' -l open -d 'Open the app after installing'
+complete -c apd -n '__apd_verb_is upgrade install' -l no-open -d "Don't open the app after installing"
 complete -c apd -n '__apd_verb_is install' -l no-anchor -d 'Patch file: do not move the anchor'
 complete -c apd -n '__apd_verb_is install' -l seed-apk -r -F -d 'Patch file: seed from local APK(s), not adb'

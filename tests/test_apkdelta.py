@@ -44,6 +44,10 @@ if verb == "shell":
         if env.get("FAKE_NO_SHA256SUM"): sys.exit("/system/bin/sh: sha256sum: not found")
         with open(env.get("FAKE_SHA_LOG", os.devnull), "a") as f: f.write("hashed\n")
         print(__import__("hashlib").sha256(open(apk, "rb").read()).hexdigest() + "  /data/app/x==/base.apk")
+    elif cmd.startswith("pidof"):
+        if env.get("FAKE_RUNNING"): print("4242")
+    elif cmd.startswith("monkey"):
+        with open(env["FAKE_LOG"], "a") as f: f.write("open " + cmd.split()[2] + "\n")
     else: sys.exit("unknown shell command " + cmd)
 elif verb == "exec-out":
     m = re.fullmatch(r"dd if=\S+ bs=(\d+) skip=(\d+) count=(\d+) 2>/dev/null", rest[0])
@@ -264,8 +268,14 @@ class Base(unittest.TestCase):
         with open(path, "rb") as f:
             return f.read()
 
-    def installs(self):
+    def adb_log(self):
         return self.read(self.installlog).decode().splitlines() if os.path.exists(self.installlog) else []
+
+    def installs(self):
+        return [l for l in self.adb_log() if not l.startswith("open ")]
+
+    def opens(self):
+        return [l for l in self.adb_log() if l.startswith("open ")]
 
     def state(self):
         return os.path.join(self.cache, "ex", "state.json")
@@ -332,6 +342,29 @@ class Flows(Base):
         self.assertEqual(len(self.installs()), 1)
         self.assertEqual(self.go(), 3)                       # latest needs the network
         self.assertIn("cached tags installable offline", self.log)
+
+    def test_reopens_only_a_running_app(self):
+        self.ok(env={"FAKE_RUNNING": "1"})
+        self.assertEqual(self.opens(), [f"open {PKG}"])
+        self.assertIn(f"reopened {PKG}", self.log)
+
+    def test_not_running_stays_closed(self):
+        self.ok()
+        self.assertEqual(self.opens(), [])
+        self.assertIn("it was not running", self.log)
+
+    def test_open_flags(self):
+        self.ok("--open")
+        self.assertEqual(self.opens(), [f"open {PKG}"])
+        self.ok("--no-open", env={"FAKE_RUNNING": "1"})
+        self.assertEqual(self.opens(), [f"open {PKG}"])  # still only the first one
+        self.assertIn("--no-open", self.log)
+
+    def test_should_reopen(self):
+        self.assertTrue(ad.should_reopen(None, True))
+        self.assertFalse(ad.should_reopen(None, False))
+        self.assertTrue(ad.should_reopen("always", False))
+        self.assertFalse(ad.should_reopen("never", True))
 
     def test_install_failure_keeps_apk(self):
         self.assertEqual(self.go(env={"FAKE_INSTALL_FAIL": "1"}), 1)
@@ -913,7 +946,7 @@ class ListVerb(Base):
         for verb in ("l", "ls"):
             self.assertEqual(self.run_list("fx", verb=verb), 0, self.log)
             self.assertEqual(self.out, "fx\n")
-            self.assertIn("apd 0.8.0", self.log)
+            self.assertIn(f"apd {apd.APP_VERSION}", self.log)
             self.assertIn("  list  ", self.log)           # the log shows the full verb
 
     def test_cached_tags_counted_only_when_verified(self):
@@ -979,6 +1012,15 @@ class Update(Base):
                 open(self.installlog, "w").close()
                 self.ok(verb="upgrade", apps=(), answers=answer + "\nn\n")
                 self.assertEqual(self.installs(), [f"emulator-5554 -r {f}" for f in want])
+
+    def test_upgrade_reopens_only_a_running_app(self):
+        self.ok(verb="upgrade", apps=("ex",), answers="y\nn\n", env={"FAKE_RUNNING": "1"})
+        self.assertEqual(self.opens(), [f"open {PKG}"])
+        open(self.installlog, "w").close()
+        for d in ("ex",):
+            shutil.rmtree(os.path.join(self.cache, d), ignore_errors=True)
+        self.ok("--no-open", verb="upgrade", apps=("ex",), answers="y\nn\n", env={"FAKE_RUNNING": "1"})
+        self.assertEqual(self.opens(), [])
 
     def test_menu_none_changes_nothing(self):
         for answer in ("n\n", "", "x\ny\nz\n"):
@@ -1062,10 +1104,11 @@ class Update(Base):
         with mock.patch.object(apd.ap, "keepalive", lambda *a: None), \
                 mock.patch.object(apd.ap, "set_anchor", lambda *a: anchors.append(a)), \
                 mock.patch.dict(os.environ, {"APKPATCH_ALLOW_ANY_ZLIB": "1"}):
-            self.ok("--patches", os.path.join(self.tmp, "patches"), verb="upgrade", apps=("fx",), answers="y\nn\n")
+            self.ok("--open", "--patches", os.path.join(self.tmp, "patches"), verb="upgrade", apps=("fx",), answers="y\nn\n")
         built = os.path.join(self.cache, "fx", "b9", "App-armv7.apk")
         self.assertEqual(self.read(built), self.v2)
         self.assertEqual(self.installs(), [f"emulator-5554 -r {built}"])
+        self.assertEqual(self.opens(), [f"open {PKG}"])        # --open reaches the patches install too
         self.assertEqual(len(anchors), 1)
         self.assertEqual(anchors[0][2:5], ("o/p", "fx", self.hub.url + "/dl/v2/App-armv7.apk"))
         self.assertEqual(self.log.count("[y/N]"), 2)          # the batch, then the leftover patch files

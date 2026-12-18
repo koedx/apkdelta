@@ -2,7 +2,7 @@
 
 ## Pieces
 One command, `apd` (APK delta), with verbs; Python 3.11+ standard library only. The project and repo keep the name apkdelta.
-- `apd.py`: the command line: verbs, the per-app survey, batches and prompts. Logs go to stderr; stdout carries the path of each verified APK (`check`: the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
+- `apd.py`: the command line: verbs, the per-app survey, batches and prompts. Logs go to stderr; stdout carries the path of each verified APK (`list`: the app names; `check`: the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
 - `apkdelta.py`: range-delta engine and everything the verbs share (config, releases, adb, rates and the worth-it gate, cache, transfer, install). `apkpatch.py`: binary-patch engine (load, prepare, execute, anchor). Neither has a command line of its own.
 - `bin/apd`: POSIX sh launcher, linked as `~/.local/bin/apd` (the XDG place for a user's executables; dotfiles puts it on PATH). Finds the clone through the link (`APKDELTA_HOME` overrides) and runs `python3 -I apd.py`, so apd works from any shell, script or scheduled job, not only fish.
 - `completions/fish/apd.fish`: tab completions, linked into `~/.config/fish/completions/` (see Completions).
@@ -40,6 +40,7 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 The verb always comes first, so any app name works (an app may even be called `check` or `u`); there is no default verb. Aliases are fixed and never reassigned; docs, scripts and apd's own hints use the full verbs, and the log shows the full verb whichever was typed.
 | Verb (aliases) | Does |
 |---|---|
+| `apd list [app ...]` (`l`, `ls`) | The configured apps: kind (release or patch), source repo, installed build (versionName and versionCode over adb; `-` not installed, `?` no device), cached tags (release apps: verified ones). Uses no network and asks nothing; stdout: the app names. A config that does not load is shown as a `?` row and the exit code is 2 |
 | `apd check [app ...]` (`c`) | Installed vs target, full vs fetch size, saving, method (see Check). No prompts. Exit 100 if any app has an update |
 | `apd upgrade [app ...]` (`u`, `up`) | Apps (default: all configured) whose check says update. With no names, a numbered menu is the batch's one confirmation; with names, one `[y/N]`. Not-installed apps are left to `install` |
 | `apd install <app> [tag]` (`i`) | The given release (works offline when cached; reinstalls an installed tag), a first install, or the latest. Release apps only |

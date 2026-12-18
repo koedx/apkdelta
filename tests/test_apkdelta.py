@@ -877,6 +877,76 @@ class Check(Base):
         self.assertEqual(self.out, "check\n")
 
 
+class ListVerb(Base):
+    """apd list: the configured apps, what is installed and cached; no network, no prompts."""
+
+    def run_list(self, *names, env=None, verb="list"):
+        out, err = io.StringIO(), io.StringIO()
+        argv = [verb, *names, "--dir", self.cache, "--apps", self.apps, "--api", "http://127.0.0.1:9"]
+        which = ad.shutil.which
+        no_gh = lambda name, *a, **k: None if name == "gh" else which(name, *a, **k)
+        with mock.patch.dict(os.environ, {**self.env, **(env or {})}), \
+                mock.patch.object(sys, "stdin", io.StringIO("")), \
+                mock.patch.object(ad.shutil, "which", no_gh), \
+                mock.patch.object(ad.time, "sleep", lambda s: None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ.pop("ANDROID_SERIAL", None)
+            rc = apd.main(argv)
+        self.out, self.log = out.getvalue(), err.getvalue()
+        self.assertNotIn("[y/N]", self.log)
+        return rc
+
+    def add_patch_app(self):
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\n')
+
+    def test_lists_apps_with_installed_build_and_uses_no_network(self):
+        self.add_patch_app()
+        self.assertEqual(self.run_list(), 0, self.log)       # the API address is closed: any request would fail
+        self.assertEqual(self.out, "ex\nfx\n")
+        self.assertRegex(self.log, r"ex\s+release\s+o/r\s+1\.0 \(7\)\s+-")
+        self.assertRegex(self.log, r"fx\s+patch\s+o/p\s+1\.0 \(7\)")
+        self.assertEqual(self.installs(), [])
+
+    def test_aliases_and_names(self):
+        self.add_patch_app()
+        for verb in ("l", "ls"):
+            self.assertEqual(self.run_list("fx", verb=verb), 0, self.log)
+            self.assertEqual(self.out, "fx\n")
+            self.assertIn("apd 0.8.0", self.log)
+            self.assertIn("  list  ", self.log)           # the log shows the full verb
+
+    def test_cached_tags_counted_only_when_verified(self):
+        for tag, ok in (("v1", True), ("v2", True), ("v3", False)):
+            d = os.path.join(self.cache, "ex", tag)
+            os.makedirs(d)
+            open(os.path.join(d, "App-armv7.apk"), "w").close()
+            if ok:
+                open(os.path.join(d, "App-armv7.apk.sha256"), "w").close()
+        self.assertEqual(self.run_list("ex"), 0, self.log)
+        self.assertRegex(self.log, r"ex\s+release\s+o/r\s+1\.0 \(7\)\s+2 tags")
+
+    def test_not_installed_and_no_device(self):
+        self.assertEqual(self.run_list("ex", env={"FAKE_INSTALLED": ""}), 0, self.log)
+        self.assertRegex(self.log, r"ex\s+release\s+o/r\s+-\s+-")
+        self.assertEqual(self.run_list("ex", env={"PATH": "/nonexistent"}), 0, self.log)
+        self.assertRegex(self.log, r"ex\s+release\s+o/r\s+\?")
+
+    def test_broken_config_is_a_row_and_exit_2(self):
+        with open(os.path.join(self.apps, "bad.toml"), "w") as f:
+            f.write('repo = "o/r"\nbogus = 1\n')
+        self.assertEqual(self.run_list(), 2, self.log)
+        self.assertEqual(self.out, "ex\n")                  # only the usable apps on stdout
+        self.assertRegex(self.log, r"bad\s+\?\s+.*unknown key")
+
+    def test_unknown_app_and_empty_config(self):
+        self.assertEqual(self.run_list("nope"), 2, self.log)
+        shutil.rmtree(self.apps)
+        os.makedirs(self.apps)
+        self.assertEqual(self.run_list(), 2, self.log)
+        self.assertIn("no configured apps", self.log)
+
+
 class Update(Base):
     """apd upgrade: survey every app, one confirmation for the batch (menu, or [y/N] for named apps),
     then a cleanup prompt."""

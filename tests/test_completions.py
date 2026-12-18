@@ -87,10 +87,10 @@ class Behaviour(unittest.TestCase):
         return [l.split("\t")[0] for l in out.stdout.splitlines()]
 
     def test_verbs(self):
-        self.assertEqual(sorted(self.complete("apd ")), ["anchor", "check", "install", "upgrade"])
+        self.assertEqual(sorted(self.complete("apd ")), ["anchor", "check", "install", "list", "upgrade"])
 
     def test_apps_after_verbs_and_aliases(self):
-        for line in ("apd check ", "apd c ", "apd up ", "apd u filen ", "apd a "):
+        for line in ("apd check ", "apd c ", "apd up ", "apd u filen ", "apd a ", "apd list ", "apd ls ", "apd l "):
             self.assertEqual(sorted(self.complete(line)), ["amvc", "filen"], line)
 
     def test_install_offers_apps_and_patch_files_then_cached_tags(self):

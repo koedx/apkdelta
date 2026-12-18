@@ -1,7 +1,8 @@
-# Status — 2026-12-18T10:20Z
+# Status — 2026-12-18T10:30Z
 
 ## UNVERIFIED claims
 - `bin/apd` on the tablet: its `#!/bin/sh` line relies on termux-exec rewriting `/bin/sh` to Termux's shell (Termux has no `/bin/sh`); tested here with dash and through a link on PATH.
+- apd 0.8.0 on the tablet (local tests only): `apd list` (adb `pm list packages`, `pm path` and `dumpsys` per app, no network).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it); the completion file in the tablet's fish 4.9.x (tested with fish 4.9.3 here).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; `check`'s `sha256sum` in the tablet's toybox 0.8.0 (the fallback hashes over adb) and the `dumpsys package | grep` versionName/versionCode parse on Android 10; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
@@ -57,6 +58,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
 - 39 local tests pass.
 - apkpatch 0.4.0 encryption: 58 local tests pass (encrypted round trip, wrong or missing identity, refusal without a recipient, neutral notes).
+- apd 0.8.0: `list` (`l`, `ls`), 6 tests (offline with a closed API address, aliases and names, verified cached tags, not installed and no adb, broken config row with exit 2, unknown app and empty config) and 3 completion cases; 114 local tests pass.
 - apd 0.7.1: `bin/apd` launcher, 5 tests (through a link on PATH, arguments and exit code, `-I` isolation, `APKDELTA_HOME`, executable bit); 108 local tests pass.
 - apd 0.7.0 (verbs `check`/`upgrade`/`install`/`anchor` with aliases `c`/`u`,`up`/`i`/`a`, `install FILE`, `check` table, `upgrade` menu, fish completions): 103 local tests pass, 9 of them on completions (5 run fish 4.9.3).
 - apd 0.6.0 (one command with verbs): 86 local tests pass, including batch update (one prompt, a failing app does not stop the others, one cleanup prompt across apps), a patches app updated end to end (mkpatch patch served by the mock GitHub, rebuilt byte-exact over the fake adb, installed, anchor call), `apd apply` plain and encrypted, and an app named `check`.

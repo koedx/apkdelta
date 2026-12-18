@@ -2,6 +2,7 @@
 """apd - check, upgrade and install APKs over a constrained connection (koedx/apkdelta).
 
 Verbs (aliases):
+  list    (l, ls)   [app ...]           configured apps: kind, source, installed build, cached tags; offline
   check   (c)       [app ...]           installed vs target, full vs delta size; no prompts; exit 100 if any
   upgrade (u, up)   [app ...]           upgrade apps that have an update: a numbered menu (no names) or [y/N]
   install (i)       <app> [tag] | FILE  a given release, a first install, the latest, or a local .apkpatch(.age)
@@ -9,7 +10,7 @@ Verbs (aliases):
 
 Each app (apps/<app>.toml) is updated one way: range deltas against GitHub release assets (apkdelta.py),
 or binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the path of each verified APK
-(check: the names of apps with an update). Exit codes: 0 ok (also a declined prompt), 1 install failed,
+(list: the app names; check: the names of apps with an update). Exit codes: 0 ok (also a declined prompt), 1 install failed,
 2 preflight or usage, 3 network, 4 verification, 100 check found an update, 130 interrupted. A batch
 reports the first failure's code. Design: docs/design.md.
 """
@@ -473,6 +474,50 @@ def do_jobs(a, jobs, rows, question=None):
 
 # ---------------------------------------------------------------- verbs
 
+def cmd_list(a, rates, ctxs):
+    """Configured apps and what is installed and cached. Uses no network (adb is the local device);
+    a broken config is shown as a row, not fatal."""
+    names = a.names or ad.list_apps(a.apps)
+    if not names:
+        log(f"no configured apps in {a.apps}")
+        return 2
+    adb = find_adb(a)
+    banner(f"Apps {ad.utcnow()}")
+    head = ("app", "kind", "source", "installed", "cached")
+    rows, bad = [], 0
+    for name in names:
+        try:
+            cfg = ad.load_config(a.apps, name)
+        except Fail as e:
+            rows.append((clean(name), "?", clean(str(e)), "", ""))
+            bad += 1
+            continue
+        patch = cfg["kind"] == "patch"
+        inst = "?"
+        if adb:
+            try:
+                path = adb.installed_apk(cfg["package"])
+                if path:
+                    vname, vcode = adb.version(cfg["package"])
+                    inst = f"{clean(vname or '?')} ({vcode if vcode is not None else '?'})"
+                else:
+                    inst = "-"
+            except SeedFail as e:
+                warn(f"{name}: installed state unknown: {e}")
+        n = None if patch else len(ad.cached_tags(os.path.join(os.path.abspath(a.dir), name)))
+        rows.append((clean(name), cfg["kind"], cfg["patches"] if patch else cfg["repo"], inst,
+                     "" if n is None else (f"{n} tag" + ("" if n == 1 else "s") if n else "-")))
+    w = [max(len(head[k]), *(len(r[k]) for r in rows)) for k in range(len(head) - 1)]
+    fmt = lambda cells: ("  " + "  ".join(c.ljust(w[k]) for k, c in enumerate(cells[:-1])) + "  " + cells[-1]).rstrip()
+    log(colored(fmt(head), "1"))
+    for r in rows:
+        log(colored(fmt(r), "31" if r[1] == "?" else "0"))
+    for r in rows:
+        if r[1] != "?":
+            print(r[0])
+    return 2 if bad else 0
+
+
 def cmd_check(a, rates, ctxs):
     names = a.names or ad.list_apps(a.apps)
     if not names:
@@ -569,8 +614,8 @@ def install_patch_file(a, rates):
     return 0
 
 
-VERBS = {"check": cmd_check, "upgrade": cmd_upgrade, "install": cmd_install, "anchor": cmd_anchor}
-ALIASES = {"check": ["c"], "upgrade": ["u", "up"], "install": ["i"], "anchor": ["a"]}   # never reassigned
+VERBS = {"list": cmd_list, "check": cmd_check, "upgrade": cmd_upgrade, "install": cmd_install, "anchor": cmd_anchor}
+ALIASES = {"list": ["l", "ls"], "check": ["c"], "upgrade": ["u", "up"], "install": ["i"], "anchor": ["a"]}   # never reassigned
 
 
 def top_parser():
@@ -606,6 +651,8 @@ def top_parser():
         p.set_defaults(cmd=name)            # the full verb, whichever alias was typed
         return p
 
+    p = verb("list", [common], "configured apps: kind, source, installed build, cached tags; offline")
+    p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
     p = verb("check", [common, how], "installed vs target, full vs delta size; no prompts; exit 100 if updates")
     p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
     p = verb("upgrade", [common, how, act], "upgrade apps with an update: numbered menu, or [y/N] for named apps")

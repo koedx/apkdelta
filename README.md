@@ -20,6 +20,7 @@ ln -sv ~/dev/apkdelta/repo/completions/fish/apd.fish ~/.config/fish/completions/
 ## Use
 
 ```fish
+apd list                       # (l, ls) configured apps, installed build, cached tags; offline
 apd check                      # (c) table: installed, target, full vs fetch size, saving; exit 100 if any
 apd upgrade                    # (u, up) pick from a numbered menu which apps to upgrade
 apd upgrade filen --dry-run    # one app's plan, then stop

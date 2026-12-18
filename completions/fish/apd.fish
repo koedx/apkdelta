@@ -50,6 +50,8 @@ function __apd_words
         string match -q -- '-*' $t; and continue
         if test (count $out) -eq 0
             switch $t
+                case list l ls
+                    set t list
                 case check c
                     set t check
                 case upgrade u up
@@ -78,6 +80,7 @@ end
 complete -c apd -f
 
 # verbs (aliases work too but are not offered)
+complete -c apd -n __fish_use_subcommand -a list -d 'Configured apps: kind, source, installed build, cached tags'
 complete -c apd -n __fish_use_subcommand -a check -d 'Installed vs target, full vs delta size; exit 100 if updates'
 complete -c apd -n __fish_use_subcommand -a upgrade -d 'Upgrade apps with an update (menu, or [y/N] for named apps)'
 complete -c apd -n __fish_use_subcommand -a install -d 'A release, a first install, or a local patch file'
@@ -86,17 +89,17 @@ complete -c apd -n __fish_use_subcommand -l version -d 'Show the version'
 complete -c apd -s h -l help -d 'Show help'
 
 # positional arguments
-complete -c apd -n '__apd_verb_is check upgrade' -a '(__apd_apps)' -d app
+complete -c apd -n '__apd_verb_is list check upgrade' -a '(__apd_apps)' -d app
 complete -c apd -n '__apd_verb_is install; and __apd_nargs_is 0' -a '(__apd_apps)' -d app
 complete -c apd -n '__apd_verb_is install; and __apd_nargs_is 0' -a '(__fish_complete_suffix .apkpatch .apkpatch.age)'
 complete -c apd -n '__apd_verb_is install; and __apd_nargs_is 1' -a '(__apd_tags (__apd_words)[2])' -d 'cached tag'
 complete -c apd -n '__apd_verb_is anchor; and __apd_nargs_is 0' -a '(__apd_apps)' -d app
 
 # options (one line per option; the verbs listed are exactly those that take it)
-complete -c apd -n '__apd_verb_is check upgrade install anchor' -l serial -x -d 'adb serial'
-complete -c apd -n '__apd_verb_is check upgrade install anchor' -l dir -x -a '(__fish_complete_directories)' -d 'Cache root'
-complete -c apd -n '__apd_verb_is check upgrade install anchor' -l apps -x -a '(__fish_complete_directories)' -d 'Config directory'
-complete -c apd -n '__apd_verb_is check upgrade install anchor' -l identity -r -F -d 'age identity file'
+complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l serial -x -d 'adb serial'
+complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l dir -x -a '(__fish_complete_directories)' -d 'Cache root'
+complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l apps -x -a '(__fish_complete_directories)' -d 'Config directory'
+complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l identity -r -F -d 'age identity file'
 complete -c apd -n '__apd_verb_is check upgrade install' -l full -d 'Full download, no delta'
 complete -c apd -n '__apd_verb_is check upgrade install' -l delta -d 'Delta even when a full download looks cheaper'
 complete -c apd -n '__apd_verb_is upgrade install' -l dry-run -d 'Show the plan and stop'

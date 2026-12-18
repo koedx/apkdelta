@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.7.1"
+APP_VERSION = "0.8.0"
 REVISION_DATE = "2026-12-18"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead

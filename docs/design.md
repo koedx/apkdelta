@@ -5,6 +5,7 @@ One command, `apd` (APK delta), with verbs; Python 3.11+ standard library only. 
 - `apd.py`: the command line: verbs, the per-app survey, batches and prompts. Logs go to stderr; stdout carries the path of each verified APK (`check`: the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
 - `apkdelta.py`: range-delta engine and everything the verbs share (config, releases, adb, rates and the worth-it gate, cache, transfer, install). `apkpatch.py`: binary-patch engine (load, prepare, execute, anchor). Neither has a command line of its own.
 - `apd.fish`: the `apd` fish function; passes arguments through. `APKDELTA_HOME` overrides the clone path (default ~/dev/apkdelta/repo).
+- `completions/fish/apd.fish`: tab completions, linked into `~/.config/fish/completions/` (see Completions).
 - `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
 - `patchgen/`: makes patches, plus the CI driver and reusable workflow.
 
@@ -17,7 +18,7 @@ One command, `apd` (APK delta), with verbs; Python 3.11+ standard library only. 
 | latest | `newest` (default): newest published, non-draft, non-prerelease. `run-number`: highest `-runN` tag suffix among non-draft releases, prereleases included |
 | private | `true` for a private repo (default `false`); see Private repos |
 
-A patches app (updated by binary patches) has only `patches` (the `owner/name` repo whose releases stage its patches; the patch series is the app name) and `package`, e.g. `apps/fenix-nightly.toml`. `check` and `update` cover it; `install` refuses it (first install: `adb install` the archive APK, then `apd anchor`).
+A patches app (updated by binary patches) has only `patches` (the `owner/name` repo whose releases stage its patches; the patch series is the app name) and `package`, e.g. `apps/fenix-nightly.toml`. `check` and `upgrade` cover it, and `install FILE` applies a local patch for it; `install <app>` refuses it (first install: `adb install` the archive APK, then `apd anchor`).
 
 "Latest" looks at the 30 most recent releases. A release whose matching asset lacks a SHA-256 digest is skipped with a warning; asking for such a tag by name is refused.
 
@@ -36,25 +37,30 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 - Order used by the in-app updater: version, then stable above dev builds of the same version, then run number. apkdelta's `run-number` rule sorts a `v*` release (no `-runN` suffix) below every dev build, which is right for a developer's tool that follows dev builds.
 
 ## Usage
-The verb always comes first, so any app name works (an app may even be called `check`); there is no default verb.
-| Verb | Does |
+The verb always comes first, so any app name works (an app may even be called `check` or `u`); there is no default verb. Aliases are fixed and never reassigned; docs, scripts and apd's own hints use the full verbs, and the log shows the full verb whichever was typed.
+| Verb (aliases) | Does |
 |---|---|
-| `apd check [app ...]` | Installed vs latest and what an update would download (see Check). No prompts. Exit 100 if any app has an update |
-| `apd update [app ...]` | Every listed app (default: all configured) whose check says update: one `[y/N]` for the batch. Not-installed apps are left to `install` |
-| `apd install <app> [tag]` | The given release (works offline when cached; reinstalls an installed tag), a first install, or the latest. Release apps only |
-| `apd anchor <app> <url>` | Patches app: assert the installed build and make it the anchor (see Patches) |
-| `apd apply <file>` | Rebuild and install from a local `.apkpatch` or `.apkpatch.age`; moves the anchor when the patch's series is a configured patches app (`--no-anchor` skips) |
+| `apd check [app ...]` (`c`) | Installed vs target, full vs fetch size, saving, method (see Check). No prompts. Exit 100 if any app has an update |
+| `apd upgrade [app ...]` (`u`, `up`) | Apps (default: all configured) whose check says update. With no names, a numbered menu is the batch's one confirmation; with names, one `[y/N]`. Not-installed apps are left to `install` |
+| `apd install <app> [tag]` (`i`) | The given release (works offline when cached; reinstalls an installed tag), a first install, or the latest. Release apps only |
+| `apd install FILE` (`i`) | A local `.apkpatch` or `.apkpatch.age` (any argument with a `/` or that suffix, as in `apt install ./x.deb`): rebuild and install, then move the anchor when the patch's series is a configured patches app (`--no-anchor` skips; `--seed-apk` reads the seed from local APKs) |
+| `apd anchor <app> <url>` (`a`) | Patches app: assert the installed build and make it the anchor (see Patches) |
 
-Options: `check`, `update` and `install` take `--full|--delta`; `update` and `install` take `--dry-run` and `--no-install`; `apply` takes `--no-install`, `--no-anchor`, `--seed-apk`. Every verb takes `--serial`, `--dir`, `--apps`, `--identity`. `apd <verb> -h` lists them. Exit codes: 0 ok (also a declined prompt or nothing to do), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 100 `check` found an update, 130 interrupted. A run over several apps reports the first failure's code; the other apps still go ahead.
+Verb names follow package managers: `upgrade` installs newer versions (`pkg`, `apt`, `dnf`, `brew` use `update` for refreshing an index, which apd does not have), and a local file goes through `install`.
+
+Options: `check`, `upgrade` and `install` take `--full|--delta`; `upgrade` and `install` take `--dry-run` and `--no-install`; `install` with a file takes `--no-anchor` and `--seed-apk`. Every verb takes `--serial`, `--dir`, `--apps`, `--identity`. `apd <verb> -h` lists them. Exit codes: 0 ok (also a declined prompt or nothing to do), 1 install failed, 2 preflight or usage, 3 network, 4 verification, 100 `check` found an update, 130 interrupted. A run over several apps reports the first failure's code; the other apps still go ahead.
+
+## Completions
+`completions/fish/apd.fish`, a static file in fish's documented format (one `complete -c apd` line per candidate, conditions with `-n`), linked into `~/.config/fish/completions/` and loaded on the first Tab after `apd`. It offers the verbs (aliases are accepted, not offered), app names from the config directory (`APKDELTA_APPS`, else `APKDELTA_HOME/apps`, else the `apps/` of the clone the linked file lives in), cached tags for `install <app>` (tag directories with a verified file, decoded), `.apkpatch` and `.apkpatch.age` files, and each verb's options. It never runs apd or touches the network. `tests/test_completions.py` fails if its verbs, alias mapping or per-verb options differ from apd's argument parser, and (with fish 4.x) runs real completions.
 
 ## Cache
 `~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`), and `rates.json` (Worth-it gate) at the root; `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
 
-## Flow (update and install)
+## Flow (upgrade and install)
 1. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device. With none online, `adb connect localhost:5555` is tried once.
-2. Per app, the same survey as `check`: release (a given tag from the cache first; otherwise REST metadata, then cache), installed build, status. `update` plans only apps whose status is update.
+2. Per app, the same survey as `check`: release (a given tag from the cache first; otherwise REST metadata, then cache), installed build, status. `upgrade` plans only apps whose status is update.
 3. Plan per app: free space (bytes still to write + 64 MB), delta or full (cost model, see Worth-it gate), bytes to fetch, fallback cost, target path; for a patches app the staged patch and its verdict. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed. A failing app becomes an error in the summary and the others go on.
-4. A summary, then the batch, then one `[y/N]` covering every download, rebuild, install and anchor move in it (with one app the question names it). `--dry-run` stops before the prompt and writes nothing.
+4. A summary, then the numbered batch, then one confirmation covering every download, rebuild, install and anchor move chosen: with no app names, a menu (Enter = all, `1 3` or `2-4` = those, `^2` = all but 2, `n` = none; an unreadable answer is asked again, up to three times, then none); with names, one `[y/N]` (with one app the question names it). `--dry-run` stops before it and writes nothing. The menu stands in for the user's one-`[y/N]`-per-batch rule: choosing apps is the explicit yes (approved 2026-12-18).
 5. Each job: transfer, verify, `adb install -r` (streamed) with a live elapsed counter (a terminal redraws one line every second; otherwise a plain line every 10 s; adb's own output is shown after it ends, with the total time), show path, versionName, primaryCpuAbi, lastUpdateTime. A failed job does not stop the rest.
 6. One more `[y/N]` offers what the batch left behind: cached files in older tag directories (by file time) of each installed release app, and the built APK and patch files of each patches app. Nothing is deleted otherwise.
 
@@ -63,7 +69,7 @@ Options: `check`, `update` and `install` take `--full|--delta`; `update` and `in
 - Per release app: installed versionName and versionCode (`dumpsys package`), base.apk size, the latest release by the app's rule, and a status. The installed build is identified among the 30 recent releases: only when a release asset has the installed base.apk's size is the file hashed, on the device with `sha256sum` (toybox) or, if that fails, streamed over adb and hashed here. Same SHA-256 as the latest asset: up to date. Same as an older release: update, with how many releases behind. No match: update (the installed build is not one of the recent releases). Not installed, or no adb device: reported, not an update.
 - For an update it plans the transfer exactly as an install would (same delta-or-full decision, Worth-it gate, recorded delta failures, resumable partial, `--full`/`--delta`) and prints the bytes to fetch and the bandwidth line; a verified cached APK of the latest tag needs no download.
 - Per patches app: installed versionCode, the staged releases of its series, and a status: a patch from the installed versionCode is an update (patch size, bandwidth line, apkpatch's verdict); a staged target equal to the installed versionCode is up to date; a patch from another versionCode means the anchor is another build (`apd anchor`); nothing staged is unknown.
-- Each app ends with a `run :` line (`apd update <app>`, or `apd install <app>` when not installed). A summary lists every app: status, installed → latest, transfer.
+- Each app ends with a `run :` line (`apd upgrade <app>`, or `apd install <app>` when not installed). The summary is a table, one line per app: status, installed (versionName and, when identified, its release tag or versionCode), target, full size, bytes to fetch, saving, and how (delta, full, cached, patch), or a note (error, not installed, anchor elsewhere).
 - stdout carries only the names of apps with an update, one per line. Exit: if any app's check failed, the first failure's code (it wins, so a script never mistakes a partial check for a clean one); else 100 if any app has an update; else 0. The other apps are still checked and reported after a failure.
 
 ## Delta
@@ -104,7 +110,7 @@ For apps whose changed entries are large compressed files (Firefox Nightly: `lib
 - Seed: the installed app read over adb (all split APKs); an AAB stands in for an app installed from Google Play, whose splits Play generated from it. A seed entry whose SHA-256 differs is replaced by a Range fetch of that target entry from the target URL.
 - Anchor: the repo variable `<APP>_ANCHOR` (`FENIX_NIGHTLY_ANCHOR`) holds the installed build: versionCode, SHA-256, size, archive URL. One patch is staged, anchor → newest, as a release `<app>-<anchorVC>-to-<targetVC>` whose notes give only sizes and a `target-size:` line (for apkpatch's worth-it verdict); other releases of the series are deleted once it exists.
 - CI: `koedx/apkdelta-patches` runs `.github/workflows/fenix-nightly.yml` (copy of `patchgen/caller-fenix-nightly.yml`) daily at 06:17 UTC and on dispatch; it calls this repo's reusable `fenix-nightly-patch.yml`, which runs `patchgen/fenix_nightly.py` with system Python, zstd and age. The caller passes the repo variables `FENIX_NIGHTLY_ANCHOR` and `PATCH_AGE_RECIPIENT` as inputs. Nothing is built when the anchor is the newest build or the release already exists.
-- Client: `apd update` (for a patches app with a staged patch from the installed versionCode) re-enables the workflow (scheduled workflows in public repos stop after 60 days without activity; best effort, a missing gh only warns), downloads the patch resumably (release digest checked), decrypts it, rebuilds, verifies, installs, then asserts the install (one APK file, versionCode, `base.apk` SHA-256 = target) before setting the anchor with `gh variable set` and starting the workflow. `apd anchor <app> URL` anchors an installed archive build by hand. `apd apply FILE` takes a local `.apkpatch` or `.apkpatch.age` file.
+- Client: `apd upgrade` (for a patches app with a staged patch from the installed versionCode) re-enables the workflow (scheduled workflows in public repos stop after 60 days without activity; best effort, a missing gh only warns), downloads the patch resumably (release digest checked), decrypts it, rebuilds, verifies, installs, then asserts the install (one APK file, versionCode, `base.apk` SHA-256 = target) before setting the anchor with `gh variable set` and starting the workflow. `apd anchor <app> URL` anchors an installed archive build by hand. `apd install FILE` takes a local `.apkpatch` or `.apkpatch.age` file.
 - Encryption: the patches repo is public (free runners), but a patch is a derived copy of a third-party build, so it is published only age-encrypted to the public key in the repo variable `PATCH_AGE_RECIPIENT`; the workflow refuses to publish without a valid `age1...` recipient. The target's name, URL and SHA-256 stay inside the encrypted manifest. apkpatch checks the release digest of the `.age` file, then decrypts it next to the download with `~/.config/apkdelta/age-key.txt` (`--identity`, `$APKPATCH_AGE_KEY`), made once with `age-keygen`. The `.age` file is kept for reruns; the cleanup prompt after install deletes both files.
 - Disk and memory: the plan states the space needed (target + largest delta pair + small/new blobs + 64 MB margin); zstd needs about 240 MB RAM for `libxul.so`.
 

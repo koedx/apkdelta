@@ -1,5 +1,5 @@
 """apkpatch - the binary-patch engine of apd (koedx/apkdelta): rebuild an APK byte-exactly from an installed
-older version plus an .apkpatch file. The command line is apd.py (`apd update`, `apd apply`, `apd anchor`).
+older version plus an .apkpatch file. The command line is apd.py (`apd upgrade`, `apd install FILE`, `apd anchor`).
 
 The patch carries the target's ZIP metadata, per-entry deflate levels and zstd deltas of changed entries
 against the installed (seed) app's contents. Seed entries are read from the installed split APKs over adb.

@@ -15,8 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.6.1"
-REVISION_DATE = "2026-12-09"
+APP_VERSION = "0.7.0"
+REVISION_DATE = "2026-12-18"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""apd - check, update and install APKs over a constrained connection (koedx/apkdelta).
+"""apd - check, upgrade and install APKs over a constrained connection (koedx/apkdelta).
 
-Verbs:
-  check   [app ...]       installed vs latest and what an update would download; no prompts; exit 100 if updates
-  update  [app ...]       update every app that has an update (default: all configured): one [y/N] for the batch
-  install <app> [tag]     a given release, a first install, or the latest; one [y/N]
-  anchor  <app> <url>     patches apps: assert the installed build and make it the anchor CI patches from
-  apply   <file>          rebuild and install from a local .apkpatch(.age) file
+Verbs (aliases):
+  check   (c)       [app ...]           installed vs target, full vs delta size; no prompts; exit 100 if any
+  upgrade (u, up)   [app ...]           upgrade apps that have an update: a numbered menu (no names) or [y/N]
+  install (i)       <app> [tag] | FILE  a given release, a first install, the latest, or a local .apkpatch(.age)
+  anchor  (a)       <app> <url>         patches app: make the installed build the anchor CI patches from
 
 Each app (apps/<app>.toml) is updated one way: range deltas against GitHub release assets (apkdelta.py),
 or binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the path of each verified APK
@@ -14,7 +13,7 @@ or binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the pat
 2 preflight or usage, 3 network, 4 verification, 100 check found an update, 130 interrupted. A batch
 reports the first failure's code. Design: docs/design.md.
 """
-import argparse, os, sys, types
+import argparse, os, re, sys, types
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import apkdelta as ad     # noqa: E402
@@ -46,7 +45,9 @@ class Job:
 
 
 def new_row(name):
-    return dict(app=name, status="unknown", installed="", latest="", transfer="", note="")
+    """One app's line in the summary: sizes in bytes (None when not planned), via: delta, full, cached or patch."""
+    return dict(app=name, status="unknown", installed="", latest="", transfer="", note="",
+                full=None, fetch=None, via="")
 
 
 def show_installed(inst):
@@ -80,7 +81,7 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
             known = False
         if inst:
             show_installed(inst)
-            row["installed"] = f"{inst['name'] or '?'}"
+            row["installed"] = clean(inst["name"] or "?")
         elif known:
             log(f"  installed : no ({pkg} is not installed)")
             row["status"], row["installed"] = "absent", "-"
@@ -128,9 +129,11 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
         same = [r for r in cands if r["size"] == inst["size"]]
         hit = next((r for r in same if r["sha"] == ad.installed_sha(adb, inst)), None) if same else None
         if hit and hit["sha"] == info["sha"]:
-            row["status"], row["installed"] = "current", clean(info["tag"])
+            row["status"] = "current"
+            row["installed"] += f" ({clean(info['tag'])})"
         elif hit:
-            row["status"], row["installed"] = "update", clean(hit["tag"])
+            row["status"] = "update"
+            row["installed"] += f" ({clean(hit['tag'])})"
             behind = good.index(hit) if good else 0
             log(f"  installed = release {clean(hit['tag'])} ({behind} release{'s' if behind != 1 else ''} behind)")
         else:
@@ -142,7 +145,7 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
         if mode == "install":
             log(f"  nothing to do (apd install {name} {clean(info['tag'])} reinstalls it)")
         return row, None
-    if mode == "update" and row["status"] not in UPDATES:
+    if mode == "upgrade" and row["status"] not in UPDATES:
         row["note"] = {"absent": f"apd install {name}", "unknown": "no adb device"}.get(row["status"], "")
         return row, None
 
@@ -153,7 +156,7 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
     segs = remote = part = state = None
     certs, ctx = {}, {}
     if cached:
-        row["transfer"] = "cached"
+        row.update(transfer="cached", full=info["size"], fetch=0, via="cached")
         log("  mode      : cached: install needs no download")
         if first and mode != "check":
             src = ad.LocalFile(final)
@@ -195,18 +198,18 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
             log(f"  download  : {mb(fetch)} in {sum(k == 'fetch' for k, *_ in todo)} range request(s)")
             log(f"  bandwidth : {ad.savings(fetch, size)}")
             log(f"  fallback  : full download of up to {mb(size)} if the delta fails")
-            row["transfer"] = f"delta {mb(fetch)} of {mb(size)}"
+            row.update(transfer=f"delta {mb(fetch)} of {mb(size)}", full=size, fetch=fetch, via="delta")
         else:
             fetch = left
             log(f"  mode      : full download ({why})")
             log(f"  download  : {mb(fetch)} of {mb(size)}")
             if part.have:
                 log(f"  fallback  : full download of {mb(size)} if the resumed file fails verification")
-            row["transfer"] = f"full {mb(fetch)}"
+            row.update(transfer=f"full {mb(fetch)}", full=size, fetch=fetch, via="full")
         log(f"  planning used {mb(remote.bytes)} of network in {remote.requests} request(s)")
         log(f"  save to   : {final}")
     if mode == "check":
-        log(f"  run       : apd {'install' if row['status'] == 'absent' else 'update'} {name}")
+        log(f"  run       : apd {'install' if row['status'] == 'absent' else 'upgrade'} {name}")
         return row, None
     if not a.no_install:
         log(f"  install   : adb -s {adb.serial} install -r" if adb else
@@ -248,7 +251,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
     pkg, repo = cfg["package"], cfg["patches"]
     log(f"  patches from {repo}  package {pkg}")
     if mode == "install":
-        raise Fail(f"{name} is updated only by staged patches (apd update {name}); for a first install, "
+        raise Fail(f"{name} is updated only by staged patches (apd upgrade {name}); for a first install, "
                    f"adb install the archive APK, then apd anchor {name} URL", 2)
     if not adb:
         log("  status    : unknown (no adb device to read the installed versionCode)")
@@ -264,7 +267,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
     vc = inst["code"]
     if vc is None:
         raise Fail(f"could not read the versionCode of {pkg}", 2)
-    row["installed"] = str(vc)
+    row["installed"] = f"{clean(inst['name'] or '?')} ({vc})"
     series = ad.patch_series(a.api, repo, name)
     log(f"  staged    : " + (", ".join(clean(r["tag"]) for r in series) or f"none on {repo}"))
     if series:
@@ -284,6 +287,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
     row["status"], row["latest"] = "update", str(staged["dst"])
     log(f"  status    : {STATUS_TEXT['update']}: versionCode {vc} -> {staged['dst']}")
     row["transfer"] = f"patch {mb(staged['size'])}" + (f" of {mb(staged['full'])}" if staged["full"] else "")
+    row.update(full=staged["full"], fetch=staged["size"], via="patch")
     log(f"  download  : patch {mb(staged['size'])} ({clean(staged['name'])}), then a rebuild on this device")
     if staged["full"]:
         log(f"  bandwidth : {ad.savings(staged['size'], staged['full'])}")
@@ -298,7 +302,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
                  f"so declining leaves the update to a manual install")
             row["transfer"] += " (full looks cheaper)"
     if mode == "check":
-        log(f"  run       : apd update {name}")
+        log(f"  run       : apd upgrade {name}")
         return row, None
     if a.full:
         raise Fail(f"--full: {name} has no full-download path (patches only)", 2)
@@ -333,6 +337,7 @@ def find_adb(a):
 
 
 def survey(a, names, adb, rates, ctxs, mode, tag=None):
+    """mode: check, upgrade or install."""
     """Check each app (and plan its job for update/install). Returns rows and jobs; a failing app becomes
     an error row and the others go on."""
     rows, jobs = [], []
@@ -356,13 +361,28 @@ def survey(a, names, adb, rates, ctxs, mode, tag=None):
 
 
 def summary(rows):
+    """One line per app: status, installed, target, full and fetch sizes, saving, method (or a note)."""
     banner(f"Summary {ad.utcnow()}")
-    w = max(len(r["app"]) for r in rows)
+    head = ("app", "status", "installed", "target", "full", "fetch", "saves", "via")
+    lines = []
     for r in rows:
-        ver = f"{r['installed']} -> {r['latest']}" if r["status"] in UPDATES else (r["installed"] or r["latest"])
-        line = f"  {clean(r['app']):<{w}}  {r['status']:<8} {clean(ver):<34} {clean(r['transfer'] or r['note'])}"
+        planned = r["fetch"] is not None
+        saves = (f"{100 * (1 - r['fetch'] / r['full']):.0f}%" if planned and r["full"] else "")
+        cells = (clean(r["app"]), r["status"], r["installed"], r["latest"],
+                 mb(r["full"]) if planned and r["full"] else "", mb(r["fetch"]) if planned else "", saves,
+                 r["via"] if planned else clean(r["note"] or (r["transfer"] if r["status"] == "error" else "")))
+        lines.append((r, cells))
+    w = [max(len(head[k]), *(len(c[k]) for _, c in lines)) for k in range(len(head) - 1)]
+    right = (4, 5, 6)                                   # sizes and saving line up on the right
+
+    def fmt(cells):
+        out = [c.rjust(w[k]) if k in right else c.ljust(w[k]) for k, c in enumerate(cells[:-1])]
+        return ("  " + "  ".join(out) + "  " + cells[-1]).rstrip()
+
+    log(colored(fmt(head), "1"))
+    for r, cells in lines:
         color = {"current": "32", "error": "31"}.get(r["status"], "33" if r["status"] in UPDATES else "0")
-        log(colored(line.rstrip(), color))
+        log(colored(fmt(cells), color))
 
 
 def first_error(rows):
@@ -373,25 +393,70 @@ def first_error(rows):
     return 0
 
 
-def do_jobs(a, jobs, rows, question):
-    """One prompt for the batch, then each job; a failing job does not stop the others. One more prompt
-    offers the files the batch left behind (older cached APKs, built APKs and patch files)."""
+def parse_selection(text, n):
+    """Menu answer to 0-based indexes: "1 3", "2-4", "1,3"; all tokens "^N" means everything but those.
+    None if it cannot be read."""
+    tokens = text.replace(",", " ").split()
+    neg = [t.startswith("^") for t in tokens]
+    if not tokens or (any(neg) and not all(neg)):
+        return None
+    chosen = set()
+    for t in tokens:
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", t.lstrip("^"))
+        if not m:
+            return None
+        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+        if not 1 <= lo <= hi <= n:
+            return None
+        chosen.update(range(lo - 1, hi))
+    return sorted(set(range(n)) - chosen) if all(neg) else sorted(chosen)
+
+
+def pick(jobs):
+    """The batch's one confirmation when no apps were named: Enter = all, numbers or ranges = those,
+    ^N = all but those, n = none. EOF or three unreadable answers mean none."""
+    log()
+    log(colored("Upgrade which? Enter = all, 1 3 or 2-4 = those, ^2 = all but 2, n = none", "31"))
+    for _ in range(3):
+        print("> ", end="", file=sys.stderr, flush=True)
+        line = sys.stdin.readline()
+        if not line:
+            return []
+        if not sys.stdin.isatty():
+            log(line.strip())
+        answer = line.strip().lower()
+        if answer == "":
+            return list(jobs)
+        if answer in ("n", "no", "none", "q"):
+            return []
+        sel = parse_selection(answer, len(jobs))
+        if sel is not None:
+            return [jobs[k] for k in sel]
+        warn(f"could not read {clean(answer)!r}; numbers 1-{len(jobs)}, ranges like 1-3, ^N to exclude")
+    return []
+
+
+def do_jobs(a, jobs, rows, question=None):
+    """One confirmation for the batch: the [y/N] question, or the numbered menu when question is None.
+    Then each chosen job; a failing job does not stop the others. One more prompt offers the files the
+    batch left behind (older cached APKs, built APKs and patch files)."""
     if not jobs:
         log("\n  nothing to do")
         return first_error(rows)
     banner("Batch")
-    for j in jobs:
-        log(f"  {j.label}")
+    for n, j in enumerate(jobs, 1):
+        log(f"  {n:>2}  {j.label}")
     if a.dry_run:
         log("\n  --dry-run: stopping; nothing was written")
         return first_error(rows)
-    if not confirm(question):
-        log("  cancelled; nothing changed")
+    chosen = pick(jobs) if question is None else (jobs if confirm(question) else [])
+    if not chosen:
+        log("  nothing chosen; nothing changed")
         return first_error(rows)
     byname = {r["app"]: r for r in rows}
     leftovers = []
-    for j in jobs:
-        banner(f"Update {clean(j.app)}")
+    for j in chosen:
+        banner(f"Upgrade {clean(j.app)}")
         try:
             path = j.run()
             if path:
@@ -421,20 +486,33 @@ def cmd_check(a, rates, ctxs):
     return first_error(rows) or (100 if any(r["status"] in UPDATES for r in rows) else 0)
 
 
-def cmd_update(a, rates, ctxs):
+def cmd_upgrade(a, rates, ctxs):
     names = a.names or ad.list_apps(a.apps)
     if not names:
         log(f"no configured apps in {a.apps}")
         return 2
-    rows, jobs = survey(a, names, find_adb(a), rates, ctxs, "update")
+    rows, jobs = survey(a, names, find_adb(a), rates, ctxs, "upgrade")
     summary(rows)
+    if not a.names:
+        return do_jobs(a, jobs, rows)
     if len(jobs) == 1:
         return do_jobs(a, jobs, rows, jobs[0].question)
-    return do_jobs(a, jobs, rows, f"Update {len(jobs)} apps as listed"
+    return do_jobs(a, jobs, rows, f"Upgrade these {len(jobs)} apps"
                    f"{' (download only, no install)' if a.no_install else ''}?")
 
 
+def is_patch_file(arg):
+    """A path (as in `apt install ./x.deb`) or a patch file name means a local patch, not an app."""
+    return "/" in arg or arg.endswith((".apkpatch", ".apkpatch.age"))
+
+
 def cmd_install(a, rates, ctxs):
+    if is_patch_file(a.app):
+        if a.tag or a.full or a.delta:
+            raise Fail("a local patch file takes no tag, --full or --delta", 2)
+        return install_patch_file(a, rates)
+    if a.seed_apk or a.no_anchor:
+        raise Fail("--seed-apk and --no-anchor apply only to a local patch file", 2)
     rows, jobs = survey(a, [a.app], find_adb(a), rates, ctxs, "install", a.tag)
     if rows[0]["status"] == "error":
         return rows[0]["code"]
@@ -455,9 +533,9 @@ def cmd_anchor(a, rates, ctxs):
     return 0
 
 
-def cmd_apply(a, rates, ctxs):
+def install_patch_file(a, rates):
     banner("Patch")
-    p = ap.load(a.file, a.identity)
+    p = ap.load(a.app, a.identity)
     repo = None
     if p.app and not a.no_anchor and not a.no_install:
         try:
@@ -469,6 +547,9 @@ def cmd_apply(a, rates, ctxs):
     pl = ap.prepare(p, adb, a.seed_apk, a.dir, a.no_install)
     if pl is None:
         log("  nothing to do" + (f" (apd anchor {p.app} URL asserts it as the anchor)" if repo else ""))
+        return 0
+    if a.dry_run:
+        log("\n  --dry-run: stopping before the rebuild")
         return 0
     steps = list(pl.steps)
     if not a.no_install:
@@ -488,10 +569,11 @@ def cmd_apply(a, rates, ctxs):
     return 0
 
 
-VERBS = {"check": cmd_check, "update": cmd_update, "install": cmd_install, "anchor": cmd_anchor, "apply": cmd_apply}
+VERBS = {"check": cmd_check, "upgrade": cmd_upgrade, "install": cmd_install, "anchor": cmd_anchor}
+ALIASES = {"check": ["c"], "upgrade": ["u", "up"], "install": ["i"], "anchor": ["a"]}   # never reassigned
 
 
-def parse_args(argv):
+def top_parser():
     here = os.path.dirname(os.path.realpath(__file__))
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--serial", help="adb serial (default: ANDROID_SERIAL, the loopback device, or the only one)")
@@ -514,27 +596,36 @@ def parse_args(argv):
     act.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     act.add_argument("--no-install", action="store_true", help="download (and rebuild) and verify only")
 
-    top = argparse.ArgumentParser(prog="apd", description="Check, update and install APKs over a constrained "
+    top = argparse.ArgumentParser(prog="apd", description="Check, upgrade and install APKs over a constrained "
                                   "connection (range deltas or binary patches).")
     top.add_argument("--version", action="version", version=f"apd {APP_VERSION} ({REVISION_DATE})")
     sub = top.add_subparsers(dest="verb", required=True, metavar="verb")
-    p = sub.add_parser("check", parents=[common, how], help="installed vs latest; no prompts; exit 100 if updates")
+
+    def verb(name, parents, help):
+        p = sub.add_parser(name, aliases=ALIASES[name], parents=parents, help=help)
+        p.set_defaults(cmd=name)            # the full verb, whichever alias was typed
+        return p
+
+    p = verb("check", [common, how], "installed vs target, full vs delta size; no prompts; exit 100 if updates")
     p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
-    p = sub.add_parser("update", parents=[common, how, act], help="update apps with an update; one prompt")
-    p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
-    p = sub.add_parser("install", parents=[common, how, act], help="install a release (default: the latest)")
-    p.add_argument("app")
+    p = verb("upgrade", [common, how, act], "upgrade apps with an update: numbered menu, or [y/N] for named apps")
+    p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps, chosen from a menu")
+    p = verb("install", [common, how, act], "a release (default: the latest), or a local patch file")
+    p.add_argument("app", help="app name, or a .apkpatch / .apkpatch.age file (a path with / or that suffix)")
     p.add_argument("tag", nargs="?", help="release tag (default: latest, which needs the network)")
-    p = sub.add_parser("anchor", parents=[common], help="patches app: anchor CI to the installed build")
+    p.add_argument("--no-anchor", action="store_true", help="patch file: do not move the anchor after the install")
+    p.add_argument("--seed-apk", action="append", default=[],
+                   help="patch file: read the seed from local split APK(s), not adb")
+    p = verb("anchor", [common], "patches app: make the installed build the anchor CI patches from")
     p.add_argument("app")
     p.add_argument("url", help="archive URL of the installed build")
-    p = sub.add_parser("apply", parents=[common], help="rebuild and install from a local patch file")
-    p.add_argument("file", help=".apkpatch or .apkpatch.age file")
-    p.add_argument("--no-install", action="store_true", help="rebuild and verify only")
-    p.add_argument("--no-anchor", action="store_true", help="do not move the anchor after the install")
-    p.add_argument("--seed-apk", action="append", default=[], help="read the seed from local split APK(s), not adb")
-    a = top.parse_args(argv)
-    for k, v in (("full", False), ("delta", False), ("dry_run", False), ("no_install", False)):
+    return top
+
+
+def parse_args(argv):
+    a = top_parser().parse_args(argv)
+    for k, v in (("full", False), ("delta", False), ("dry_run", False), ("no_install", False),
+                 ("seed_apk", []), ("no_anchor", False), ("tag", None)):
         if not hasattr(a, k):
             setattr(a, k, v)
     return a
@@ -543,10 +634,10 @@ def parse_args(argv):
 def main(argv=None):
     try:
         a = parse_args(argv)
-        log(colored(f"apd {APP_VERSION} ({REVISION_DATE})  {a.verb}  started {ad.utcnow()}", "1"))
+        log(colored(f"apd {APP_VERSION} ({REVISION_DATE})  {a.cmd}  started {ad.utcnow()}", "1"))
         rates, ctxs = ad.Rates(a.dir), []
         try:
-            return VERBS[a.verb](a, rates, ctxs)
+            return VERBS[a.cmd](a, rates, ctxs)
         finally:
             for ctx in ctxs:
                 rates.learn(ctx.get("remote"), ctx.get("seed"))

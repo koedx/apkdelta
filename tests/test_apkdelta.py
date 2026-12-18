@@ -764,7 +764,7 @@ class Check(Base):
         self.assertIn("installed = release v1 (1 release behind)", self.log)
         self.assertIn("status    : update available", self.log)
         self.assertIn("mode      : delta", self.log)
-        self.assertRegex(self.log, r"ex\s+update\s+v1 -> v2\s+delta")
+        self.assertRegex(self.log, r"ex\s+update\s+1\.0 \(v1\)\s+v2\s+8\.0 MB\s+[\d.]+ MB\s+\d+%\s+delta")
         self.assertFalse(os.path.exists(self.final))           # nothing downloaded or written
         self.assertFalse(os.path.exists(self.final + ".part"))
         self.assertEqual(self.installs(), [])
@@ -811,7 +811,7 @@ class Check(Base):
         ad.write_json(self.state(), {"delta_failed": {"utc": "2026-01-01T00:00:00Z", "tag": "v2", "reason": "x"}})
         self.assertEqual(self.check("ex"), 100, self.log)
         self.assertIn("a delta failed for this app", self.log)
-        self.assertRegex(self.log, r"ex\s+update\s+v1 -> v2\s+full")
+        self.assertRegex(self.log, r"ex\s+update\s+1\.0 \(v1\)\s+v2\s+8\.0 MB\s+8\.0 MB\s+0%\s+full")
 
     def test_error_wins_over_updates_and_others_still_report(self):
         self.assertEqual(self.check("ex", "nope"), 2, self.log)
@@ -827,9 +827,9 @@ class Check(Base):
         self.patch_app(("fx-7-to-9", 3000, 100_000))
         self.assertEqual(self.check("fx"), 100, self.log)
         self.assertIn("versionCode 7 -> 9", self.log)
-        self.assertIn("run       : apd update fx", self.log)
+        self.assertIn("run       : apd upgrade fx", self.log)
         self.assertIn("verdict   : patch saves", self.log)
-        self.assertRegex(self.log, r"fx\s+update\s+7 -> 9\s+patch 0.0 MB of 0.1 MB")
+        self.assertRegex(self.log, r"fx\s+update\s+1\.0 \(7\)\s+9\s+0\.1 MB\s+0\.0 MB\s+97%\s+patch")
 
     def test_patch_app_target_installed_is_current(self):
         self.patch_app(("fx-5-to-7", 3000, 100_000))
@@ -840,7 +840,7 @@ class Check(Base):
         self.patch_app(("fx-3-to-5", 3000, 100_000))
         self.assertEqual(self.check("fx"), 0, self.log)
         self.assertIn("apd anchor fx URL", self.log)
-        self.assertRegex(self.log, r"fx\s+unknown\s+7\s+staged patch starts at 3")
+        self.assertRegex(self.log, r"fx\s+unknown\s+1\.0 \(7\)\s+5\s+staged patch starts at 3")
 
     def test_patch_app_has_no_install_verb(self):
         self.patch_app()
@@ -848,7 +848,7 @@ class Check(Base):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = apd.main(["install", "fx", "--apps", self.apps, "--dir", self.cache])
         self.assertEqual(rc, 2)
-        self.assertIn("apd update fx", err.getvalue())
+        self.assertIn("apd upgrade fx", err.getvalue())
 
     def test_patch_config_rejects_release_keys(self):
         with open(os.path.join(self.apps, "fx.toml"), "w") as f:
@@ -858,11 +858,16 @@ class Check(Base):
 
     def test_verbs(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            for bad in (["ex"], ["install", "ex", "v2", "more"], ["install"], ["check", "--dry-run"]):
+            for bad in (["ex"], ["install", "ex", "v2", "more"], ["install"], ["check", "--dry-run"], ["update"],
+                        ["apply", "x.apkpatch"]):
                 with self.assertRaises(SystemExit):
                     apd.parse_args(bad)
         self.assertEqual(apd.parse_args(["check", "ex", "fx"]).names, ["ex", "fx"])
-        self.assertEqual(apd.parse_args(["update"]).names, [])
+        self.assertEqual(apd.parse_args(["upgrade"]).names, [])
+        for typed, full in (("c", "check"), ("u", "upgrade"), ("up", "upgrade"), ("i", "install"), ("a", "anchor")):
+            self.assertEqual(apd.parse_args([typed, "x", "y"][:3 if full == "anchor" else 2]).cmd, full)
+        self.assertTrue(apd.is_patch_file("./x.apkpatch") and apd.is_patch_file("p.apkpatch.age"))
+        self.assertFalse(apd.is_patch_file("filen"))
         a = apd.parse_args(["install", "ex", "v2", "--dry-run"])
         self.assertEqual((a.app, a.tag, a.dry_run, a.full), ("ex", "v2", True, False))
 
@@ -873,7 +878,8 @@ class Check(Base):
 
 
 class Update(Base):
-    """apd update: survey every app, one prompt for the batch, then a cleanup prompt."""
+    """apd upgrade: survey every app, one confirmation for the batch (menu, or [y/N] for named apps),
+    then a cleanup prompt."""
 
     def setUp(self):
         super().setUp()
@@ -881,41 +887,72 @@ class Update(Base):
         self.hub.add("v2", self.v2, published="2026-01-01T00:00:00Z")
         shutil.copy(os.path.join(self.apps, "ex.toml"), os.path.join(self.apps, "ex2.toml"))
 
-    def test_batch_one_prompt_installs_each(self):
-        self.ok(verb="update", apps=(), answers="y\n")
-        self.assertEqual(self.log.count("[y/N]"), 1)
-        self.assertIn("Update 2 apps as listed?", self.log)
+    def test_menu_enter_installs_each(self):
+        self.ok(verb="upgrade", apps=(), answers="\n")
+        self.assertNotIn("[y/N]", self.log)
+        self.assertIn("Upgrade which?", self.log)
         final2 = os.path.join(self.cache, "ex2", "v2", "App-armv7.apk")
         self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}", f"emulator-5554 -r {final2}"])
         self.assertEqual(self.out.split(), [self.final, final2])
 
+    def test_named_apps_get_y_n(self):
+        self.ok(verb="upgrade", apps=("ex", "ex2"), answers="y\n")
+        self.assertIn("Upgrade these 2 apps?", self.log)
+        self.assertEqual(len(self.installs()), 2)
+
+    def test_menu_selects_numbers_ranges_and_exclusions(self):
+        final2 = os.path.join(self.cache, "ex2", "v2", "App-armv7.apk")
+        for answer, want in (("2", [final2]), ("^1", [final2]), ("1-1", [self.final]), ("bogus\n1,2", [self.final, final2])):
+            with self.subTest(answer=answer):
+                for d in ("ex", "ex2"):
+                    shutil.rmtree(os.path.join(self.cache, d), ignore_errors=True)
+                open(self.installlog, "w").close()
+                self.ok(verb="upgrade", apps=(), answers=answer + "\nn\n")
+                self.assertEqual(self.installs(), [f"emulator-5554 -r {f}" for f in want])
+
+    def test_menu_none_changes_nothing(self):
+        for answer in ("n\n", "", "x\ny\nz\n"):
+            with self.subTest(answer=answer):
+                self.ok(verb="upgrade", apps=(), answers=answer)
+                self.assertEqual(self.installs(), [])
+                self.assertIn("nothing chosen", self.log)
+
+    def test_parse_selection(self):
+        ps = apd.parse_selection
+        self.assertEqual(ps("1 3", 3), [0, 2])
+        self.assertEqual(ps("2-3", 3), [1, 2])
+        self.assertEqual(ps("^2", 3), [0, 2])
+        self.assertEqual(ps("1,2", 2), [0, 1])
+        for bad in ("0", "4", "1 ^2", "3-1", "a", "1-", ""):
+            self.assertIsNone(ps(bad, 3), bad)
+
     def test_declined_batch_changes_nothing(self):
-        self.ok(verb="update", answers="n\n")
+        self.ok(verb="upgrade", answers="n\n")
         self.assertEqual(self.installs(), [])
         self.assertFalse(os.path.exists(self.final))
 
     def test_dry_run_asks_nothing(self):
-        self.ok("--dry-run", verb="update", answers="")
+        self.ok("--dry-run", verb="upgrade", answers="")
         self.assertNotIn("[y/N]", self.log)
         self.assertIn("--dry-run: stopping", self.log)
 
     def test_up_to_date_has_nothing_to_do(self):
-        self.ok(verb="update", answers="", env={"FAKE_INSTALLED": os.path.join(self.tmp, "v2.apk")})
+        self.ok(verb="upgrade", answers="", env={"FAKE_INSTALLED": os.path.join(self.tmp, "v2.apk")})
         self.assertIn("nothing to do", self.log)
         self.assertEqual(self.installs(), [])
 
     def test_not_installed_is_left_to_install(self):
-        self.ok(verb="update", answers="", env={"FAKE_INSTALLED": ""})
+        self.ok(verb="upgrade", answers="", env={"FAKE_INSTALLED": ""})
         self.assertIn("apd install ex", self.log)
         self.assertEqual(self.installs(), [])
 
     def test_one_failure_does_not_stop_the_batch(self):
         with open(os.path.join(self.apps, "ex2.toml"), "a") as f:
             f.write("bogus = 1\n")
-        rc = self.go(verb="update", apps=(), answers="y\n")
+        rc = self.go(verb="upgrade", apps=(), answers="\n")
         self.assertEqual(rc, 2, self.log)
         self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}"])
-        self.assertEqual(self.log.count("[y/N]"), 1)
+        self.assertNotIn("[y/N]", self.log)
         self.assertEqual(self.out.strip(), self.final)
 
     def test_cleanup_prompt_covers_every_app(self):
@@ -925,8 +962,8 @@ class Update(Base):
             with open(os.path.join(d, "App-armv7.apk"), "wb") as f:
                 f.write(b"old")
             os.utime(os.path.join(d, "App-armv7.apk"), (1, 1))
-        self.ok(verb="update", apps=(), answers="y\ny\n")
-        self.assertEqual(self.log.count("[y/N]"), 2)
+        self.ok(verb="upgrade", apps=(), answers="\ny\n")
+        self.assertEqual(self.log.count("[y/N]"), 1)            # the menu, then this cleanup prompt
         self.assertIn("Delete these older cached and used files", self.log)
         for app in ("ex", "ex2"):
             self.assertFalse(os.path.exists(os.path.join(self.cache, app, "v0")))
@@ -934,7 +971,7 @@ class Update(Base):
     def test_patch_app_without_gh_or_patch_is_reported(self):
         with open(os.path.join(self.apps, "fx.toml"), "w") as f:
             f.write('patches = "o/p"\npackage = "com.example.app"\n')
-        self.ok(verb="update", apps=("fx",), answers="")
+        self.ok(verb="upgrade", apps=("fx",), answers="")
         self.assertIn("nothing staged", self.log)
         self.assertEqual(self.installs(), [])
 
@@ -955,7 +992,7 @@ class Update(Base):
         with mock.patch.object(apd.ap, "keepalive", lambda *a: None), \
                 mock.patch.object(apd.ap, "set_anchor", lambda *a: anchors.append(a)), \
                 mock.patch.dict(os.environ, {"APKPATCH_ALLOW_ANY_ZLIB": "1"}):
-            self.ok("--patches", os.path.join(self.tmp, "patches"), verb="update", apps=("fx",), answers="y\nn\n")
+            self.ok("--patches", os.path.join(self.tmp, "patches"), verb="upgrade", apps=("fx",), answers="y\nn\n")
         built = os.path.join(self.cache, "fx", "b9", "App-armv7.apk")
         self.assertEqual(self.read(built), self.v2)
         self.assertEqual(self.installs(), [f"emulator-5554 -r {built}"])

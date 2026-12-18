@@ -18,12 +18,12 @@ import apd  # noqa: E402
 import contextlib, io  # noqa: E402,E401
 
 
-def apply(*argv):
-    """apd apply ...; returns (exit code, log). Every prompt is answered yes."""
+def apply(path, *argv):
+    """apd install FILE ...; returns (exit code, log). Every prompt is answered yes."""
     err = io.StringIO()
     with mock.patch.object(apd, "confirm", return_value=True), mock.patch.object(apkpatch.ad, "confirm", return_value=True), \
             contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-        rc = apd.main(["apply", *argv])
+        rc = apd.main(["install", path, *argv])
     return rc, err.getvalue()
 
 ZSTD = shutil.which("zstd")

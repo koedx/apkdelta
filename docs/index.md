@@ -1,12 +1,12 @@
 # apkdelta (command: apd) — spec index
 
-Version: spec 13 · 2026-12-09T07:20Z · apd 0.6.1 (2026-12-09)
+Version: spec 14 · 2026-12-18T08:40Z · apd 0.7.0 (2026-12-18)
 
 Read first each session: this file, then status.md.
 
 | File | Covers |
 |---|---|
-| design.md | Pieces, usage (verbs), config, release conventions, flow, check, transfer, worth-it gate, resume, install, pruning, bandwidth line, patches (apkpatch) |
+| design.md | Pieces, usage (verbs, aliases), completions, config, release conventions, flow, check, transfer, worth-it gate, resume, install, pruning, bandwidth line, patches (apkpatch) |
 | status.md | UNVERIFIED claims, tablet test plan, next steps |
 | decisions.md | Append-only decision log |
 

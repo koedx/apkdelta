@@ -106,7 +106,7 @@ def release_notes(target_size, patch_size):
     """Neutral notes: the target's name, URL and digest stay inside the encrypted manifest. apd reads
     target-size for its worth-it verdict."""
     return (f"Encrypted patch, {patch_size:,} B vs full APK {target_size:,} B "
-            f"(saves {100 * (1 - patch_size / target_size):.0f}%). Apply with apd update (koedx/apkdelta).\n\n"
+            f"(saves {100 * (1 - patch_size / target_size):.0f}%). Apply with apd upgrade (koedx/apkdelta).\n\n"
             f"target-size: {target_size}")
 
 

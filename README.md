@@ -12,16 +12,19 @@ Needs `python` (3.11 or newer), `android-tools` and `git`; for patches apps also
 git clone --progress https://github.com/koedx/apkdelta ~/dev/apkdelta/repo
 mkdir -pv ~/.config/fish/functions
 ln -sv ~/dev/apkdelta/repo/apd.fish ~/.config/fish/functions/apd.fish
+mkdir -pv ~/.config/fish/completions
+ln -sv ~/dev/apkdelta/repo/completions/fish/apd.fish ~/.config/fish/completions/apd.fish
 ```
 
 ## Use
 
 ```fish
-apd check                      # every app: installed vs latest, what an update would fetch; exit 100 if any
-apd update                     # update every app that has an update: one prompt for the batch
-apd update filen --dry-run     # show one app's plan and stop
-apd install filen apk-7153fce-run6   # a given tag; works offline if cached
-apd <verb> -h                  # a verb's options
+apd check                      # (c) table: installed, target, full vs fetch size, saving; exit 100 if any
+apd upgrade                    # (u, up) pick from a numbered menu which apps to upgrade
+apd upgrade filen --dry-run    # one app's plan, then stop
+apd install filen apk-7153fce-run6   # (i) a given tag; works offline if cached
+apd install ./x.apkpatch.age   # a local patch file
+apd <verb> -h                  # a verb's options; Tab completes verbs, apps, cached tags, options
 ```
 
 Each app in `apps/` updates one way: range deltas against GitHub release assets (most apps), or binary
@@ -37,5 +40,5 @@ Behavior: [docs/design.md](docs/design.md). What is untested: [docs/status.md](d
 ## Test
 
 ```fish
-python3 -m unittest discover -s tests
+python3 -m unittest discover -s tests   # APD_TEST_FISH=/path/to/fish for the completion tests
 ```

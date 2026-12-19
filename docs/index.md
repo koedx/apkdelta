@@ -1,6 +1,6 @@
 # apkdelta (command: apd) — spec index
 
-Version: spec 17 · 2026-12-18T10:32Z · apd 0.9.0 (2026-12-18)
+Version: spec 18 · 2026-12-19T12:30Z · apd 0.10.0 (2026-12-19)
 
 Read first each session: this file, then status.md.
 

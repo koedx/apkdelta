@@ -48,6 +48,15 @@ if verb == "shell":
         if env.get("FAKE_RUNNING"): print("4242")
     elif cmd.startswith("monkey"):
         with open(env["FAKE_LOG"], "a") as f: f.write("open " + cmd.split()[2] + "\n")
+    elif cmd.startswith("am broadcast"):
+        action = cmd.split()[-1]
+        with open(env["FAKE_LOG"], "a") as f: f.write("broadcast " + action + "\n")
+        answer = env.get("FAKE_PREPARE", "")
+        print("Broadcasting: Intent { act=" + action + " }")
+        if answer and action.endswith("PREPARE_UPDATE"):
+            print("Broadcast completed: result=" + ("1" if answer == "ready" else "0") + ', data="' + answer + '"')
+        else:
+            print("Broadcast completed: result=0")
     else: sys.exit("unknown shell command " + cmd)
 elif verb == "exec-out":
     m = re.fullmatch(r"dd if=\S+ bs=(\d+) skip=(\d+) count=(\d+) 2>/dev/null", rest[0])
@@ -272,7 +281,7 @@ class Base(unittest.TestCase):
         return self.read(self.installlog).decode().splitlines() if os.path.exists(self.installlog) else []
 
     def installs(self):
-        return [l for l in self.adb_log() if not l.startswith("open ")]
+        return [l for l in self.adb_log() if not l.startswith(("open ", "broadcast "))]
 
     def opens(self):
         return [l for l in self.adb_log() if l.startswith("open ")]
@@ -359,6 +368,34 @@ class Flows(Base):
         self.ok("--no-open", env={"FAKE_RUNNING": "1"})
         self.assertEqual(self.opens(), [f"open {PKG}"])  # still only the first one
         self.assertIn("--no-open", self.log)
+
+    def broadcasts(self):
+        return [line.split()[1] for line in self.adb_log() if line.startswith("broadcast ")]
+
+    def test_prepares_a_softfog_app(self):
+        self.ok(env={"FAKE_PREPARE": "ready"})
+        self.assertEqual(self.broadcasts(), ["app.softfog.core.PREPARE_UPDATE"])
+        self.assertIn("ready to be updated", self.log)
+        self.assertEqual(len(self.installs()), 1)
+
+    def test_busy_softfog_app_is_not_installed(self):
+        self.assertEqual(self.go(env={"FAKE_PREPARE": "busy: a benchmark is running"}), 1)
+        self.assertEqual(self.installs(), [])
+        self.assertIn("can't be updated right now", self.log)
+
+    def test_failed_install_tells_the_app(self):
+        self.assertEqual(self.go(env={"FAKE_PREPARE": "ready", "FAKE_INSTALL_FAIL": "1"}), 1)
+        self.assertEqual(self.broadcasts(), ["app.softfog.core.PREPARE_UPDATE", "app.softfog.core.UPDATE_ABANDONED"])
+
+    def test_other_apps_install_as_before(self):
+        self.ok()
+        self.assertEqual(self.broadcasts(), ["app.softfog.core.PREPARE_UPDATE"])
+        self.assertNotIn("ready to be updated", self.log)
+
+    def test_broadcast_answer(self):
+        self.assertEqual(ad.broadcast_answer('Broadcast completed: result=1, data="ready"'), (1, "ready"))
+        self.assertEqual(ad.broadcast_answer("Broadcast completed: result=0"), (0, None))
+        self.assertEqual(ad.broadcast_answer(None), (None, None))
 
     def test_should_reopen(self):
         self.assertTrue(ad.should_reopen(None, True))

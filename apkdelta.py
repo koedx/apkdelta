@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.10.0"
 REVISION_DATE = "2026-12-18"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -1272,10 +1272,13 @@ def install(a, pkg, apk):
     except SeedFail as e:
         raise Fail(f"{e}; APK kept at {apk}", 1)
     was_running = app_running(adb, pkg)
+    prepared = prepare(adb, pkg, apk)
     cmd = adb.base() + ["install", "-r", apk]
     log(f"  running: {shlex.join(cmd)}")
     rc = run_with_counter(cmd)
     if rc != 0:
+        if prepared:
+            softfog_broadcast(adb, pkg, SOFTFOG_ABANDONED)
         raise Fail(f"adb install failed (exit {rc}); APK kept at {apk}", 1)
     banner("Installed package")
     try:
@@ -1284,6 +1287,39 @@ def install(a, pkg, apk):
     except SeedFail as e:
         warn(f"installed, but reading package details failed: {e}")
     reopen(getattr(a, "reopen", None), adb, pkg, was_running)
+
+
+SOFTFOG_RECEIVER = "app.softfog.core.update.PrepareUpdateReceiver"
+SOFTFOG_PREPARE = "app.softfog.core.PREPARE_UPDATE"
+SOFTFOG_ABANDONED = "app.softfog.core.UPDATE_ABANDONED"
+
+
+def softfog_broadcast(adb, pkg, action):
+    """Sends a SoftFog Core update broadcast to the app (core D-015); returns am's output, or None."""
+    try:
+        return adb.text(f"am broadcast -n {shlex.quote(pkg + '/' + SOFTFOG_RECEIVER)} -a {action}")
+    except SeedFail as e:
+        warn(f"couldn't reach {pkg} with {action}: {e}")
+        return None
+
+
+def broadcast_answer(out):
+    """`Broadcast completed: result=1, data="ready"` -> (1, "ready"); (None, None) when absent."""
+    m = re.search(r'Broadcast completed: result=(-?\d+)(?:, data="(.*)")?', out or "")
+    return (int(m.group(1)), m.group(2)) if m else (None, None)
+
+
+def prepare(adb, pkg, apk):
+    """Asks a SoftFog app to get ready before it is replaced (core D-015): its busy hook pauses work
+    that the new version resumes. Apps without SoftFog Core don't answer and install as before.
+    Returns True when the app prepared, so a failed install can tell it to undo that."""
+    code, data = broadcast_answer(softfog_broadcast(adb, pkg, SOFTFOG_PREPARE))
+    if data == "ready":
+        log(f"  {pkg} is ready to be updated (its work in progress is paused; the new version resumes it)")
+        return True
+    if data and data.startswith("busy"):
+        raise Fail(f"{pkg} can't be updated right now ({data}); try again when it has finished. APK kept at {apk}", 1)
+    return False
 
 
 def should_reopen(choice, was_running):

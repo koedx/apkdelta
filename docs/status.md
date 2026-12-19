@@ -1,6 +1,7 @@
-# Status — 2026-12-18T10:32Z
+# Status — 2026-12-19T12:30Z
 
 ## UNVERIFIED claims
+- apd 0.10.0 on the tablet (local tests only): `am broadcast` to a SoftFog app's `PrepareUpdateReceiver` before install (needs SoftFog Core 0.9.0 in the app, e.g. tbdm 0.7.32), its "ready" answer, and tbdm resuming the paused download after the install.
 - `bin/apd` on the tablet: its `#!/bin/sh` line relies on termux-exec rewriting `/bin/sh` to Termux's shell (Termux has no `/bin/sh`); tested here with dash and through a link on PATH.
 - apd 0.8.0 on the tablet (local tests only): `apd list` (adb `pm list packages`, `pm path` and `dumpsys` per app, no network).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it); the completion file in the tablet's fish 4.9.x (tested with fish 4.9.3 here).

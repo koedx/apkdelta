@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
 APP_VERSION = "0.10.0"
-REVISION_DATE = "2026-12-18"
+REVISION_DATE = "2026-12-19 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -25,7 +25,7 @@ RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unkn
     "rtt_s": 1.0,           # one range request's setup and time to first byte
     "bw_Bps": 200e3,        # download speed
     "seed_Bps": 20e6,       # reading the installed APK through adb exec-out
-    "spawn_s": 0.15,        # one adb exec-out call (tablet: 0.11-0.16 s, 2026-12-08)
+    "spawn_s": 0.15,        # one adb exec-out call (tablet: 0.11-0.16 s, 2026-12-08 UTC)
     "rebuild_Bps": 5e6,     # apkpatch: target bytes rebuilt per second (adb reads, zstd, recompression)
 }
 EWMA = 0.25                 # weight of a new measurement in the stored average

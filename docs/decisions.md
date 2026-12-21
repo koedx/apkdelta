@@ -154,3 +154,8 @@ Supersedes: nothing; 2026-12-13T08:10Z (the 0.3.0 entry) keeps its meaning with 
 What: Before `adb install`, apd sends SoftFog Core's `PREPARE_UPDATE` broadcast to the app (explicit component `app.softfog.core.update.PrepareUpdateReceiver`). "ready" goes on; "busy: <reason>" stops the install with the reason and keeps the APK; no answer (not a SoftFog app, or an older core) installs as before. If the install then fails, apd sends `UPDATE_ABANDONED` so the app resumes what it paused. Applies to every install path (`upgrade`, `install`, patch files). 5 new tests with the fake adb.
 Why: User request (2026-12-19, tbdm thread, approved): updates should be seamless; an apd install used to stop tbdm mid-download without its busy hook, so the run stayed stopped. With the hook, tbdm pauses it for the update and the new version resumes it at the same byte. Improving the shared tool rather than tbdm alone gives every SoftFog app the same behaviour.
 Supersedes: nothing.
+
+## 2026-12-21T08:10Z — dates carry a UTC mark; the version line shows a UTC date
+What: Bare dates in the topic files, code comments and `REVISION_DATE` now read `YYYY-MM-DD UTC` (timestamps keep `Z`). `apd --version` prints `apd 0.10.0 (2026-12-19 UTC)`; the revision date was 2026-12-18 and is corrected to 2026-12-19, the UTC date of the 0.10.0 entry. This log is append-only and keeps its older bare dates as written; read them as UTC.
+Why: User question (2026-12-21T07:53Z): a date without a time zone can be off by a day against the user's Chicago clock (evenings there are already the next UTC day). The global rule already requires a UTC mark; the bare dates broke it.
+Supersedes: nothing.

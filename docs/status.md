@@ -1,7 +1,7 @@
-# Status — 2026-12-21T07:55Z
+# Status — 2026-12-21T08:10Z
 
 ## UNVERIFIED claims
-- apd 0.10.0 on the tablet (local tests only): `am broadcast` to a SoftFog app's `PrepareUpdateReceiver` before install (needs SoftFog Core 0.9.0 in the app, e.g. tbdm 0.7.32), its "ready" answer, and tbdm resuming the paused download after the install.
+- apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3, seen on the tablet 2026-12-21T07:07Z); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
@@ -20,6 +20,7 @@
 ## Verified on the tablet
 | Test | Result | Time |
 |---|---|---|
+| 14 `apd upgrade amvc` (0.10.0, 2026-12-21T08:00Z, amvc dev-9113a95-run44 to dev-e9c3338-run49): free-space preflight, delta of 3.1 MB in 5 requests (9.8 MB full, 69% saved) with the dd seed reader copying 6.8 MB from the installed APK, assembly 0.19 to 0.81 MB/s, verify OK, prepare broadcast sent (exit 0), `adb install -r` Success in 0:04, versionName 0.0.11, cleanup prompt removed the old run's files; reopen skipped because the app was not running (reopen itself unverified) | pass | 2026-12-21T08:00Z |
 | 13 apd 0.10.0 on `main` (tablet checkout switched from `patches`): `apd --version` prints 0.10.0; `apd check amvc filen tbdm` gives the same results as test 12, exit 100 (updates available); fish Tab completion works as reported by the user | pass | 2026-12-21T07:10Z |
 | 12 apd 0.9.0 first tablet run (checkout was still on branch `patches`, db583ba to 8a770c2, so not 0.10.0): `bin/apd` linked into `~/.local/bin` runs through termux-exec (`type apd` resolves, `apd --version` prints); `apd list` shows all four apps with installed versions via adb (amvc 0.0.11, fenix-nightly 164.0a1 (2016200560), filen 4.0.19, tbdm 0.7.34); `apd check` parses `dumpsys` on Android 10, hashes with toybox `sha256sum` (no fallback line), reports amvc and filen as updates and tbdm as current with a matching sha256; amvc plan: delta, 3.0 MB of 9.8 MB (70% saved); filen plan: full download (delta 97%); fenix-nightly: GitHub 404 as expected, so the summary says 1 app failed and exit is 3 | pass | 2026-12-21T07:07Z |
 | 1 dry run | pass | not recorded |
@@ -50,11 +51,11 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 | whole .apkpatch | 23.81 (24,965,120 B) | ≈ 14.98 | ≈ 12.40 with DEX support |
 
 - xz -9e over the shipped zstd parts: 23.55 → 23.54 (no gain). zstd's own hint `--single-thread --zstd=targetLength=4096,chainLog=30`: libxul 15.09 → 14.49. omni.ja stays ≈ 1.0 with every tool.
-- Zucchini is Mozilla's vendored copy (Chromium b6d2f6e, 2023-08-01) built with plain clang++ from 78 files. It found 0% of libxul.so until a one-line fix: lld's `.relro_padding` (SHT_NOBITS) section was given a file range, which breaks Zucchini's offset↔address map; NOBITS sections now get none. Chromium main (dac0033, 2026-12-08) has the same code. Mozilla disables DEX; adding Chromium's disassembler_dex.cc of the same revision re-enables it (79 files).
+- Zucchini is Mozilla's vendored copy (Chromium b6d2f6e, 2023-08-01) built with plain clang++ from 78 files. It found 0% of libxul.so until a one-line fix: lld's `.relro_padding` (SHT_NOBITS) section was given a file range, which breaks Zucchini's offset↔address map; NOBITS sections now get none. Chromium main (dac0033, 2026-12-08 UTC) has the same code. Mozilla disables DEX; adding Chromium's disassembler_dex.cc of the same revision re-enables it (79 files).
 - Costs: bsdiff on libxul 85-148 s. Zucchini gen libxul 246-279 s, 1.97 GB RSS; apply 3.6 s, 323 MB RSS; DEX gen 42-68 s, ≤ 210 MB.
-- Termux (arm, checked 2026-12-08): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
+- Termux (arm, checked 2026-12-08 UTC): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
 
-## Verified in the workspace (Linux, not the tablet), 2026-12-08
+## Verified in the workspace (Linux, not the tablet), 2026-12-08 UTC
 - Firefox Nightly 164.0a1 (2026-12-06T21:27:59Z build) rebuilt from raw entries with stock zlib: SHA-256 identical (3866cf2f...0a0c); 4,073 entries, 0 literals, 489 KB metadata.
 - apkpatch from simulated Play splits of the 161.0a1 AAB (2016193655): 62.0 MB patch, byte-exact result in 10 s; zlib-ng refused at preflight.
 - CI driver against live archive.mozilla.org with a stub gh: anchor 2016200464 → newest 2016200760, 32.9 MB patch, publish then prune calls as designed.
@@ -68,7 +69,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - 0.5.0 `--check`: 76 local tests pass (update, up to date with no range request, hashing fallback, unknown build, not installed, no adb, cached, recorded delta failure, error precedence, all apps by default, patches app: staged, current, anchored elsewhere, refused by `apkdelta <app>`).
 - 0.4.0 / 0.3.0 worth-it gate: 53 local tests pass (cost model, coalescing, rates file, forced and refused deltas in the mock flow).
 
-## Verified in the workspace (Linux, not the tablet), 2026-11-29
+## Verified in the workspace (Linux, not the tablet), 2026-11-29 UTC
 - 28 local tests pass (tests/).
 - Real release assets, real CDN, fake adb serving the real run-5 APK as seed: dry-run plan identical to filen_delta (77.9 MB from the seed in 5 segments, 76.4 MB in 6 ranges). Ctrl-C at 30.5 MB, rerun resumed and fetched 70.2 MB; result matched the run-6 sha256.
 - Certificate fingerprint of the real run-6 APK matched androguard.
@@ -86,11 +87,11 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 6. Worth-it gate (0.4.0): `apd install filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apd install filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
 7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
-9. Completions (0.7.0; DONE 2026-12-21, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
+9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
-2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01).
+2. DONE: tools/delta retired in koedx/filen-apk-armv7 and its build-ci.md points at apkdelta (commit 440e591, 2026-12-01 UTC).
 3. DONE (local tests; tablet run is test 7): `apkdelta --check [app ...]` in apkdelta 0.5.0 (2026-12-08T10:05Z, decisions.md).
 3a. DONE (local tests; tablet runs are tests 1-9): one command `apd` with verbs replaces `apkdelta` and `apkpatch` (apd 0.6.0, 2026-12-08T10:55Z, decisions.md).
 3b. DONE (local tests): package-manager verbs, aliases, `check` table, `upgrade` menu, fish completions (apd 0.7.0, 2026-12-18T08:40Z, decisions.md).

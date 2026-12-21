@@ -1,8 +1,8 @@
-# Status — 2026-12-21T07:20Z
+# Status — 2026-12-21T07:55Z
 
 ## UNVERIFIED claims
 - apd 0.10.0 on the tablet (local tests only): `am broadcast` to a SoftFog app's `PrepareUpdateReceiver` before install (needs SoftFog Core 0.9.0 in the app, e.g. tbdm 0.7.32), its "ready" answer, and tbdm resuming the paused download after the install.
-- apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it); the completion file in the tablet's fish 4.9.x (tested with fish 4.9.3 here).
+- apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3, seen on the tablet 2026-12-21T07:07Z); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
@@ -20,6 +20,7 @@
 ## Verified on the tablet
 | Test | Result | Time |
 |---|---|---|
+| 13 apd 0.10.0 on `main` (tablet checkout switched from `patches`): `apd --version` prints 0.10.0; `apd check amvc filen tbdm` gives the same results as test 12, exit 100 (updates available); fish Tab completion works as reported by the user | pass | 2026-12-21T07:10Z |
 | 12 apd 0.9.0 first tablet run (checkout was still on branch `patches`, db583ba to 8a770c2, so not 0.10.0): `bin/apd` linked into `~/.local/bin` runs through termux-exec (`type apd` resolves, `apd --version` prints); `apd list` shows all four apps with installed versions via adb (amvc 0.0.11, fenix-nightly 164.0a1 (2016200560), filen 4.0.19, tbdm 0.7.34); `apd check` parses `dumpsys` on Android 10, hashes with toybox `sha256sum` (no fallback line), reports amvc and filen as updates and tbdm as current with a matching sha256; amvc plan: delta, 3.0 MB of 9.8 MB (70% saved); filen plan: full download (delta 97%); fenix-nightly: GitHub 404 as expected, so the summary says 1 app failed and exit is 3 | pass | 2026-12-21T07:07Z |
 | 1 dry run | pass | not recorded |
 | 2 delta from the installed run 6, verify, install | pass | 2026-11-30T07:56Z |
@@ -85,7 +86,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 6. Worth-it gate (0.4.0): `apd install filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apd install filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
 7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
-9. Completions (0.7.0; the file is linked since 2026-12-21T07:07Z, Tab not yet tried): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
+9. Completions (0.7.0; DONE 2026-12-21, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.

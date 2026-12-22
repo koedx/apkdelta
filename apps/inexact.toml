@@ -1,0 +1,8 @@
+# InExact development builds. Code pushes to main publish a pre-release tagged dev-<sha>-run<N>;
+# CI keeps the newest 5. private: the repo is going private (InExact D25); a token also works while
+# it is still public.
+repo = "koedx/inexact"
+asset = "inexact-*.apk"
+package = "com.android.calculator"
+latest = "run-number"
+private = true

@@ -1,6 +1,7 @@
-# Status — 2026-12-21T08:10Z
+# Status — 2026-12-22T09:58Z
 
 ## UNVERIFIED claims
+- `apps/inexact.toml` on the tablet: `apd check inexact`, then an upgrade, before and after the repo goes private.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.

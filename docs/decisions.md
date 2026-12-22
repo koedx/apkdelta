@@ -159,3 +159,8 @@ Supersedes: nothing.
 What: Bare dates in the topic files, code comments and `REVISION_DATE` now read `YYYY-MM-DD UTC` (timestamps keep `Z`). `apd --version` prints `apd 0.10.0 (2026-12-19 UTC)`; the revision date was 2026-12-18 and is corrected to 2026-12-19, the UTC date of the 0.10.0 entry. This log is append-only and keeps its older bare dates as written; read them as UTC.
 Why: User question (2026-12-21T07:53Z): a date without a time zone can be off by a day against the user's Chicago clock (evenings there are already the next UTC day). The global rule already requires a UTC mark; the bare dates broke it.
 Supersedes: nothing.
+
+## 2026-12-22T09:58Z — InExact added
+What: `apps/inexact.toml` follows koedx/inexact dev builds, `private = true`. Range deltas save little there for now: `classes.dex` is stored uncompressed and is 9.4 of 11.3 MB, so any code change fetches about 82% (measured between runs 24 and 25, which differ only in build constants).
+Why: User request (2026-12-22): delta updates for their own projects with builds over 10 MB.
+Supersedes: nothing.

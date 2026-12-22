@@ -1,7 +1,6 @@
-# Status — 2026-12-22T09:58Z
+# Status — 2026-12-22T10:20Z
 
 ## UNVERIFIED claims
-- `apps/inexact.toml` on the tablet: `apd check inexact`, then an upgrade, before and after the repo goes private.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
@@ -36,6 +35,7 @@
 | extra: `--no-install` run of run 6 in the test 5 directory | delta pass: 0.3 MB network, verify ok. No partial or failure record was present, so resume was not exercised | 2026-12-01T10:00Z |
 | 10 worth-it gate dry runs (0.4.0), filen run9 over the installed build: delta would fetch 97-98% (3.3-3.8 MB saved for 9-13 range requests), refused by the 90% limit; a pinned 50 MB/s link refused it because every seed copy was cheaper to download; rates.json stored after the first run | pass | 2026-12-08T07:54Z |
 | 11 seed read timing (toybox 0.8.0-android): 64 KiB at 0 / 75 MB / 150 MB took 0.15 / 0.69 / 1.06 s with `tail -c +N`, 0.16 / 0.14 / 0.13 s with `dd skip=`; bare exec-out 0.11 s. Led to the dd reader in 0.4.1 | pass | 2026-12-08T09:01Z |
+| 15 `apd upgrade inexact` (0.10.0, 2026-12-22T10:13Z, private repo, dev-7aa7252-run25 to dev-2fea6af-run26): token from `gh auth token`, delta used 9.6 MB of 11.3 MB (16% saved), verified, installed | pass | 2026-12-22T10:15Z |
 | 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
@@ -102,3 +102,6 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; remove the `apkdelta.fish` and `apkpatch.fish` function links, link `bin/apd` into `~/.local/bin` and the completion file (README); `apd install` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd upgrade fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7, 8 and 9; then merge `patches` into `main` and record the tablet tests above.
 6. Patch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
+
+## Proposed 2026-12-22, awaiting the user
+- Binary patches for the user's own apps: each app's CI attaches one bsdiff patch from each of its 5 kept dev builds to the new release; apd picks the patch whose source SHA-256 matches the installed `base.apk`, else falls back to the range delta or a full download. Pruning a release deletes its patches with it. Measured: InExact `classes.dex` between runs 24 and 25 (only build constants differ) gives a 146 KB patch where the range delta fetches 9.4 MB. Not measured: tbdm and s7upd APK sizes, patch sizes for real code changes, apply time on the tablet.

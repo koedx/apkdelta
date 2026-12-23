@@ -1,7 +1,7 @@
 # apkdelta (`apd`)
 
 Install or update an APK from a GitHub release over a slow connection. An update is rebuilt from the
-installed APK plus the byte ranges that changed, then checked against the release's SHA-256 digest.
+installed APK plus a patch or the byte ranges that changed, then checked against the release's SHA-256 digest.
 Built for Termux + fish on an Android tablet that reaches itself over loopback adb.
 
 ## Set up (Termux, fish)
@@ -30,8 +30,8 @@ apd install ./x.apkpatch.age   # a local patch file
 apd <verb> -h                  # a verb's options; Tab completes verbs, apps, cached tags, options
 ```
 
-Each app in `apps/` updates one way: range deltas against GitHub release assets (most apps), or binary
-patches staged by CI in koedx/apkdelta-patches (Firefox Nightly: `apps/fenix-nightly.toml`; first install
+Each app in `apps/` updates one way: from GitHub release assets (most apps), by a patch the release carries
+for the installed build, a range delta or a full download, whichever is cheapest; or by binary patches staged by CI in koedx/apkdelta-patches (Firefox Nightly: `apps/fenix-nightly.toml`; first install
 by hand, then `apd anchor fenix-nightly URL`). A delta is used only when it is cheaper than a full download
 (docs/design.md "Worth-it gate"). Options: `--full`, `--delta`, `--no-install`, `--serial S`.
 

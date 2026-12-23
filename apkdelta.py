@@ -15,8 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.10.0"
-REVISION_DATE = "2026-12-19 UTC"
+APP_VERSION = "0.11.0"
+REVISION_DATE = "2026-12-23 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -27,6 +27,7 @@ RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unkn
     "seed_Bps": 20e6,       # reading the installed APK through adb exec-out
     "spawn_s": 0.15,        # one adb exec-out call (tablet: 0.11-0.16 s, 2026-12-08 UTC)
     "rebuild_Bps": 5e6,     # apkpatch: target bytes rebuilt per second (adb reads, zstd, recompression)
+    "patch_Bps": 5e6,       # release patch: target bytes rebuilt per second (bspatch.py; a guess until measured)
 }
 EWMA = 0.25                 # weight of a new measurement in the stored average
 RATES_FORMAT = 2            # 2: spawn_s measured with dd seed reads (format 1 included tail's skip time)
@@ -754,6 +755,20 @@ def verdict(todo, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
     return True, detail
 
 
+def release_patch_verdict(patch, full, left, segs, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+    """(worth, reason) for a release patch against the best other way to get the same APK: the planned
+    range delta (segs), else a full download of the `left` bytes."""
+    pct = 100.0 * patch / left if left else 100.0
+    mine = r["rtt_s"] + w * patch / r["bw_Bps"] + full / r["patch_Bps"]
+    other = cost(segs, r, w) if segs else r["rtt_s"] + w * left / r["bw_Bps"]
+    detail = (f"{mb(patch)} to fetch and ~{full / r['patch_Bps']:.0f} s of rebuilding, against "
+              f"{mb(sum(e - s for k, s, e, _ in segs if k == 'fetch') if segs else left)} "
+              f"by {'range delta' if segs else 'full download'}")
+    if pct > max_pct:
+        return False, f"the patch is {pct:.0f}% of the bytes still needed (limit {max_pct}%); {detail}"
+    return mine < other, detail
+
+
 def patch_verdict(patch, full, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
     """(worth, reason) for downloading a patch and rebuilding, against one full download."""
     benefit = w * (full - patch) / r["bw_Bps"]
@@ -907,13 +922,26 @@ def match_asset(rel, pattern):
     return hits[0] if hits else None
 
 
+def patch_assets(rel, asset):
+    """Update patches for this APK asset in the same release (bspatch.patch_name: <stem>.from-<hex16>.apkpatch).
+    One without a SHA-256 digest is ignored."""
+    rx = re.compile(re.escape(asset["name"].removesuffix(".apk")) + r"\.from-([0-9a-f]{16})\.apkpatch")
+    out = []
+    for a in rel.get("assets", []):
+        m = rx.fullmatch(a["name"])
+        if m and DIGEST.fullmatch(a.get("digest") or ""):
+            out.append(dict(a, src=m.group(1)))
+    return out
+
+
 def describe(tag, asset, private=False):
     m = DIGEST.fullmatch(asset.get("digest") or "")
     if not m:
         raise Fail(f"{clean(asset['name'])} in {clean(tag)} has no SHA-256 digest; refusing it", 4)
     # A private repo's browser URL needs a web login; its API asset URL takes the token.
     url = asset["url"] if private else asset["browser_download_url"]
-    return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=url)
+    return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=url,
+                patches=[dict(describe(tag, p, private), src=p["src"]) for p in asset.get("patches", ())])
 
 
 def release_by_tag(api, cfg, tag, token=None):
@@ -921,7 +949,7 @@ def release_by_tag(api, cfg, tag, token=None):
     asset = match_asset(rel, cfg["asset"])
     if not asset:
         raise Fail(f"release {clean(tag)} has no asset matching {cfg['asset']!r}", 3)
-    return describe(tag, asset, cfg["private"])
+    return describe(tag, dict(asset, patches=patch_assets(rel, asset)), cfg["private"])
 
 
 def ranked_releases(api, cfg, token=None):
@@ -936,7 +964,7 @@ def ranked_releases(api, cfg, token=None):
             continue
         run = re.search(r"-run(\d+)$", r["tag_name"]) if rule == "run-number" else None
         key = (int(run.group(1)) if run else -1, r.get("published_at") or "", r["tag_name"])
-        cands.append((key, r["tag_name"], asset))
+        cands.append((key, r["tag_name"], dict(asset, patches=patch_assets(r, asset))))
     cands.sort(key=lambda c: c[0], reverse=True)
     return [(tag, asset) for _, tag, asset in cands]
 
@@ -1015,7 +1043,7 @@ def cached_apk(appdir, tag, pattern):
         return None
     for name in names:
         path = os.path.join(d, name)
-        if not fnmatch.fnmatchcase(name, pattern) or name.endswith((".sha256", ".part", ".part.json")):
+        if not fnmatch.fnmatchcase(name, pattern) or name.endswith((".sha256", ".part", ".part.json", ".apkpatch")):
             continue
         try:
             with open(path + ".sha256") as f:
@@ -1348,7 +1376,7 @@ def reopen(choice, adb, pkg, was_running):
         warn(f"installed, but reopening {pkg} failed: {e}")
 
 
-CACHE_SUFFIXES = (".apk", ".apk.sha256", ".part", ".part.json", ".sha256")
+CACHE_SUFFIXES = (".apk", ".apk.sha256", ".part", ".part.json", ".sha256", ".apkpatch")
 
 
 def prune_candidates(appdir, current):

@@ -15,6 +15,7 @@ MARGIN = 64 * 1024 * 1024
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apkdelta as ad
+import bspatch
 log, warn, banner, confirm, mb, Fail, SeedFail = ad.log, ad.warn, ad.banner, ad.confirm, ad.mb, ad.Fail, ad.SeedFail
 
 
@@ -272,8 +273,9 @@ def keepalive(repo, app):
 
 
 
-def fetch_patch(rel, root, rates=None):
-    final = os.path.join(root, rel["tag"], rel["name"])
+def fetch_patch(rel, root, rates=None, final=None):
+    """Download a patch asset (resumable, digest-checked) to `final`, default <root>/<tag>/<name>."""
+    final = final or os.path.join(root, rel["tag"], rel["name"])
     os.makedirs(os.path.dirname(final), exist_ok=True)
     if os.path.exists(final) and ad.verify(final, rel["size"], rel["sha"]):
         log(f"  cached: {final}")
@@ -358,6 +360,83 @@ def set_anchor(adb, pkg, repo, app, url, want_sha=None, want_vc=None):
     log(f"  workflow {app}.yml: " + ("started" if rc == 0 else f"not started ({out[:200]})"))
 
 
+# ---------------------------------------------------------------- release patches (format 2, bspatch.py)
+
+def readable_here(inst):
+    """True when this process can open the installed base.apk itself. On the tablet Termux can (the path
+    comes from adb); on another device, or without permission, it is copied over adb instead."""
+    try:
+        with open(inst["path"], "rb") as f:
+            return os.fstat(f.fileno()).st_size == inst["size"]
+    except OSError:
+        return False
+
+
+def pick_release_patch(rel, inst, adb):
+    """The release's patch made from the installed base.apk, or None."""
+    if not rel.get("patches"):
+        return None
+    try:
+        sha = ad.installed_sha(adb, inst)
+    except SeedFail as e:
+        warn(f"release patches skipped: {e}")
+        return None
+    return next((p for p in rel["patches"] if sha.startswith(p["src"])), None)
+
+
+def release_patch_space(rel, patch, inst):
+    """Free bytes a release patch needs: the patch, the new APK, and a copy of the old one if unreadable here."""
+    return patch["size"] + rel["size"] + (0 if readable_here(inst) else inst["size"]) + MARGIN
+
+
+def apply_release_patch(rel, patch, final, inst, adb, rates):
+    """Fetch the patch and rebuild the release APK at `final`, checked against the release digest. Raises
+    Fail 4 or SeedFail when the patch cannot be used (the caller falls back); a network Fail keeps the
+    partial patch for a rerun."""
+    path = os.path.join(os.path.dirname(final), patch["name"])
+    new, copy = final + ".patched.part", final + ".old.part"
+    fetch_patch(dict(patch, token=patch.get("token")), None, rates, path)
+    banner("Rebuild from the patch")
+    try:
+        man = bspatch.read_manifest(path)
+        if (man["target"]["sha256"], man["target"]["size"]) != (rel["sha"], rel["size"]):
+            raise bspatch.PatchError("the patch builds another APK than this release's")
+        if man["source"]["sha256"] != ad.installed_sha(adb, inst):
+            raise bspatch.PatchError("the patch starts from another build than the installed one")
+        old = inst["path"]
+        if readable_here(inst):
+            log(f"  source: {old} (read directly)")
+        else:
+            log(f"  source: {old} (copied over adb)")
+            seed = ad.Seed(old, adb)
+            prog = ad.Progress(seed.size, "copying")
+            with open(copy, "wb") as f:
+                seed.stream(0, seed.size, lambda b: (f.write(b), prog.add(len(b))))
+            prog.finish()
+            old = copy
+        prog, t0 = ad.Progress(rel["size"], "rebuilding"), time.monotonic()
+        try:
+            bspatch.apply(path, old, new, prog.add)
+        finally:
+            prog.finish()
+        took = time.monotonic() - t0
+        rates.update({"patch_Bps": rel["size"] / max(took, 1e-3)})
+        with open(final + ".sha256", "w") as f:
+            f.write(f"{rel['sha']} {rel['size']}\n")
+        os.replace(new, final)
+    except bspatch.PatchError as e:
+        os.remove(path)
+        raise Fail(str(e), 4)
+    finally:
+        for p in (new, copy):
+            if os.path.exists(p):
+                os.remove(p)
+    os.remove(path)             # spent: the APK is built and verified
+    log(f"  OK sha256 {rel['sha']} in {took:.1f} s")
+    log(f"  {final}")
+    log(f"  bandwidth : {ad.savings(patch['size'], rel['size'])}")
+
+
 # ---------------------------------------------------------------- load, prepare, execute (no prompts)
 
 def load(path, identity):
@@ -369,6 +448,8 @@ def load(path, identity):
         enc, path = path, decrypt(path, identity)
     t = tarfile.open(path, "r:")
     man = json.loads(lzma.decompress(t.extractfile("manifest.json.xz").read()))
+    if man.get("format") == bspatch.FORMAT:
+        raise Fail("this is a release patch (format 2): apd upgrade <app> fetches and applies it by itself", 2)
     if man.get("format") != 1:
         raise Fail(f"unsupported patch format {man.get('format')}", 2)
     tg = man["target"]

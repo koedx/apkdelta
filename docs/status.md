@@ -1,6 +1,8 @@
-# Status — 2026-12-22T10:20Z
+# Status — 2026-12-23T10:34Z
 
 ## UNVERIFIED claims
+- apd 0.11.0 release patches on the tablet: rebuild time (`patch_Bps` default 5 MB/s is a guess), peak memory (47 MB in the workspace), and the whole `apd upgrade filen` run with a patch.
+- Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
@@ -39,6 +41,13 @@
 | 9 private repo (koedx/tbdm, 0.2.1) | pass: token from `gh auth token`, run-number rule picked dev-ca0e3bf-run10, delta of 2.8 MB in 2 range requests through the API asset URL, digest verified, install Success, versionName 0.3.0 | 2026-12-02T10:56Z |
 
 Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit status 0 after 36584960 of 154145972 bytes, so only the length check caught the failure. A later `adb devices` showed `emulator-5554` online again.
+
+## Release patches, measured (Claude workspace, Linux x86-64, 2026-12-23 UTC)
+- Filen run 8 → run 9 (154.4 → 150.9 MB): bsdiff 4.3 took 125 s and 1.3 GB; the patch is 15,185,920 B. Streams: ctrl 0.76, diff 4.74, extra 9.68 MB. xz dictionaries of 4, 8, 16 and 64 MiB differ by less than 10 kB in total, so 4 MiB is used.
+- bspatch.py rebuilt run 9 byte-exact in 1.7 s with 47 MB peak memory (old file read from disk; the earlier 310 MB was stock bspatch, which loads everything).
+- patchgen/release_patches.py against the real releases (upload stubbed): run 8 patched and checked in 212 s; runs 6 and 5 skipped because they are signed with the old debug certificate.
+- `apd upgrade` with the real APKs, mock GitHub and fake adb: patch chosen, applied, verified, both with direct reads and with the copy over adb.
+- Tablet (2026-12-23T10:13Z): Termux reads /data/app/io.filen.app-…/base.apk directly (mode 0644, path from `adb shell pm path`); sha256sum of 154.4 MB took 0.88 s; 876 MB of RAM available.
 
 ## Patch-format study (Claude workspace, Linux x86-64, 2026-12-08T10:14Z)
 Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T09:52:26Z (12 h); libxul.so also 2026-12-04T21:59:48Z → 2026-12-07T09:52:26Z (2.5 days). Every patch below rebuilt its target byte-exactly. Sizes in MiB.
@@ -100,8 +109,10 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 3d. DONE (local tests): `apd list` (0.8.0, 2026-12-18T10:30Z) and reopen after install carried over from apkdelta 0.3.0 with `patches` merged into `main` (apd 0.9.0, 2026-12-18T10:32Z, decisions.md); 119 tests pass.
 4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (use `@main`; `patches` is merged). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by `apd install FILE` or `apd anchor`).
 5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; remove the `apkdelta.fish` and `apkpatch.fish` function links, link `bin/apd` into `~/.local/bin` and the completion file (README); `apd install` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd upgrade fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7, 8 and 9; then merge `patches` into `main` and record the tablet tests above.
-6. Patch format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, plain-Python applier, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
+5a. Tablet: `git pull` in the clone, then `apd upgrade filen` with the run 8 → run 9 patch; record time and memory.
+5b. After 5a: add the release-patches job to the user's other apps (`count: 5`); measure patch sizes for real code changes.
+6. Staged patches (Firefox), per-entry mode of format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, reusing bspatch.py, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
 
-## Proposed 2026-12-22, awaiting the user
-- Binary patches for the user's own apps: each app's CI attaches one bsdiff patch from each of its 5 kept dev builds to the new release; apd picks the patch whose source SHA-256 matches the installed `base.apk`, else falls back to the range delta or a full download. Pruning a release deletes its patches with it. Measured: InExact `classes.dex` between runs 24 and 25 (only build constants differ) gives a 146 KB patch where the range delta fetches 9.4 MB. Not measured: tbdm and s7upd APK sizes, patch sizes for real code changes, apply time on the tablet.
+## Open question for the user
+- Where Firefox's staged patches live: the separate repo koedx/apkdelta-patches (step 4, not created) or releases of koedx/apkdelta itself. The patch workflow proposal approved on 2026-12-23 says koedx/apkdelta; config and docs still say apkdelta-patches. Advice given: use koedx/apkdelta. Nothing changes until the user answers.

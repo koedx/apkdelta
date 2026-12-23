@@ -56,7 +56,50 @@ def show_installed(inst):
         f"base.apk {mb(inst['size'])}")
 
 
-# ---------------------------------------------------------------- release apps (range deltas)
+# ---------------------------------------------------------------- release apps (range deltas, release patches)
+
+def plan_patch(a, rel, inst, adb, rates, remote, seed, left, segs, appdir):
+    """The release's patch for the installed build when it is the cheapest way (or --delta and there is no
+    range delta to compare with), else None. Logs why."""
+    patch = ap.pick_release_patch(rel, inst, adb)
+    if not patch:
+        if rel["patches"]:
+            log(f"  patch     : none of the release's {len(rel['patches'])} is made from the installed build")
+        return None
+    patch["token"] = remote.token
+    log(f"  patch     : {clean(patch['name'])} ({mb(patch['size'])}) is made from the installed build")
+    worth, reason = ad.release_patch_verdict(patch["size"], rel["size"], left, segs, rates.current(remote, seed)[0])
+    if not worth and not (a.delta and not segs):
+        log(f"  verdict   : patch not used: {reason}")
+        return None
+    log(f"  verdict   : patch: {reason}")
+    probe = appdir
+    while not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    need, free = ap.release_patch_space(rel, patch, inst), ad.shutil.disk_usage(probe).free
+    if free < need:
+        warn(f"patch not used: it needs {mb(need)} of free space, {mb(free)} is free")
+        return None
+    return patch
+
+
+def use_patch(rel, patch, final, inst, adb, rates, part, state):
+    """Build the APK from its patch. False (failure recorded) when the patch cannot be used, so the caller
+    falls back; a network failure is raised, because a rerun resumes the patch."""
+    try:
+        ap.apply_release_patch(rel, patch, final, inst, adb, rates)
+    except Fail as e:
+        if e.code != 4 and not isinstance(e, SeedFail):
+            raise
+        warn(f"the patch failed ({e}); falling back")
+        state.record(rel["tag"], f"release patch failed: {e}")
+        return False
+    if part.have or part.note:
+        part.discard()              # an earlier partial download of this APK
+    state.clear()
+    return True
+
+
 
 def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
     """Status of a release app and, for update/install, its planned Job. mode: check, update, install."""
@@ -154,7 +197,7 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
     banner(f"Transfer plan {name}")
     first = not inst
     final = cached["path"] if cached else os.path.join(ad.tag_dir(appdir, rel["tag"]), rel["name"])
-    segs = remote = part = state = None
+    segs = remote = part = state = patch = None
     certs, ctx = {}, {}
     if cached:
         row.update(transfer="cached", full=info["size"], fetch=0, via="cached")
@@ -190,7 +233,17 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
         if part.have:
             log(f"  resume    : {mb(part.have)} already in {part.path}")
         left = size - part.have
-        if segs:
+        if inst and not a.full and (a.delta or not state.failure()):
+            patch = plan_patch(a, rel, inst, adb, rates, remote, ctx.get("seed"), left,
+                               segs and ad.trim(segs, part.have), appdir)
+        if patch:
+            fetch = patch["size"]
+            log("  mode      : patch")
+            log(f"  download  : {mb(fetch)}, then a rebuild on this device from the installed APK")
+            log(f"  bandwidth : {ad.savings(fetch, size)}")
+            log(f"  fallback  : {'range delta' if segs else 'full download'} if the patch fails")
+            row.update(transfer=f"patch {mb(fetch)} of {mb(size)}", full=size, fetch=fetch, via="patch")
+        elif segs:
             todo = ad.trim(segs, part.have)
             copy = sum(e - s for k, s, e, _ in todo if k == "copy")
             fetch = left - copy
@@ -221,8 +274,12 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
             raise Fail("not installing: first install (or unknown state) without a readable signing certificate", 4)
 
     def run(job):
-        if not cached:
+        if patch and use_patch(rel, patch, final, inst, adb, rates, part, state):
+            pass
+        elif not cached:
             ad.transfer(rel, final, part, segs, ctx.get("seed"), remote, state)
+            if patch and not state.failure():       # a range delta that worked does not clear a patch failure
+                state.record(rel["tag"], "release patch failed")
             if first and certs:
                 src = ad.LocalFile(final)
                 if set(ad.signer_certs(src, *ad.parse_zip(src, src.size))) != set(certs):

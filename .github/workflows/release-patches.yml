@@ -1,0 +1,51 @@
+# Reusable: add bsdiff update patches to a release of the calling repo, as assets of that release. The
+# caller grants contents: write. See docs/design.md "Release patches".
+name: release patches (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      asset:
+        description: APK asset name or glob (as in apps/<app>.toml)
+        type: string
+        required: true
+      from:
+        description: Release tags to patch from, space-separated (empty means the `count` releases before `to`)
+        type: string
+        default: ""
+      to:
+        description: Release tag to patch to (empty means the newest)
+        type: string
+        default: ""
+      count:
+        type: number
+        default: 3
+      apkdelta_ref:
+        type: string
+        default: main
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: koedx/apkdelta
+          ref: ${{ inputs.apkdelta_ref }}
+          path: apkdelta
+          persist-credentials: false
+      - name: Install bsdiff
+        run: sudo apt-get update && sudo apt-get install -y bsdiff
+      - name: Make, check and upload the patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.asset }}
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          COUNT: ${{ inputs.count }}
+        run: >-
+          python3 -I apkdelta/patchgen/release_patches.py --repo "$GITHUB_REPOSITORY" --asset "$ASSET"
+          --from "$FROM" --to "$TO" --count "$COUNT" --work "$RUNNER_TEMP/work"

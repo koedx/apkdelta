@@ -3,11 +3,11 @@
 ## Pieces
 One command, `apd` (APK delta), with verbs; Python 3.11+ standard library only. The project and repo keep the name apkdelta.
 - `apd.py`: the command line: verbs, the per-app survey, batches and prompts. Logs go to stderr; stdout carries the path of each verified APK (`list`: the app names; `check`: the names of apps with an update). `APP_VERSION` and `REVISION_DATE` are shown in the first line of every run.
-- `apkdelta.py`: range-delta engine and everything the verbs share (config, releases, adb, rates and the worth-it gate, cache, transfer, install). `apkpatch.py`: binary-patch engine (load, prepare, execute, anchor). Neither has a command line of its own.
+- `apkdelta.py`: range-delta engine and everything the verbs share (config, releases, adb, rates and the worth-it gate, cache, transfer, install). `apkpatch.py`: patch engine (release patches: pick, apply; staged patches: load, prepare, execute, anchor). `bspatch.py`: the release-patch file format, written by CI and applied by apd (one home, so the two cannot drift). None has a command line of its own.
 - `bin/apd`: POSIX sh launcher, linked as `~/.local/bin/apd` (the XDG place for a user's executables; dotfiles puts it on PATH). Finds the clone through the link (`APKDELTA_HOME` overrides) and runs `python3 -I apd.py`, so apd works from any shell, script or scheduled job, not only fish.
 - `completions/fish/apd.fish`: tab completions, linked into `~/.config/fish/completions/` (see Completions).
 - `apps/<app>.toml`: one file per app (`APKDELTA_APPS` overrides the directory).
-- `patchgen/`: makes patches, plus the CI driver and reusable workflow.
+- `patchgen/`: makes patches: `release_patches.py` for release patches, the rest for staged patches. The reusable workflows are in `.github/workflows/`.
 
 ## App config
 | Key | Meaning |
@@ -33,6 +33,7 @@ Shared by apkdelta and the in-app updater of SoftFog apps (koedx/softfog `spec/0
 - Dev builds: every push to `main` publishes a pre-release tagged `dev-<sha7>-run<N>` (N the workflow run number) with versioned APK names (`<app>-<version>-<sha7>[-<abi>].apk`); CI keeps the newest 5. apkdelta follows them with `latest = "run-number"`.
 - Stable releases: a normal release (not a pre-release) tagged `vX.Y.Z`, the default channel of the in-app updater. The tag's workflow promotes the dev build of the same commit: it copies that pre-release's APKs unchanged into the stable release, so the stable APK is the exact file that was tested. Only if that pre-release was already pruned does it build the tag.
 - The version in the tag must equal the app's APP_VERSION at that commit. The first commit after a stable tag bumps APP_VERSION; CI refuses a dev build whose version already has a stable release. So dev builds of version X always come before stable X.
+- Update patches are assets of the release they lead to (see Release patches), so deleting a release deletes its patches.
 - Every APK asset has GitHub's SHA-256 digest; releases without one are skipped by both tools.
 - Order used by the in-app updater: version, then stable above dev builds of the same version, then run number. apkdelta's `run-number` rule sorts a `v*` release (no `-runN` suffix) below every dev build, which is right for a developer's tool that follows dev builds.
 
@@ -86,7 +87,7 @@ A delta is used only when it costs less than one full download; otherwise the pl
 - Cost model, in seconds: each range request costs its round trip plus 2x its download time; each seed copy costs one adb call plus its read time. Download time counts double (`LINK_WEIGHT`) because the link is shared: a byte not downloaded also frees the link for other users, while round trips, adb reads and CPU load only this device. A full download is one request plus 2x its download time.
 - Coalescing (after the 64 KiB rule): a seed copy becomes a fetch when that is cheaper, which merges the fetches on both sides into one request. Copies are converted one at a time until none gains. If none are left, the plan is a full download.
 - Gates: the delta must fetch at most 90% of the bytes still needed (`MAX_DELTA_PCT`), and its time saved must exceed its overhead. A resumed partial is judged on what is left.
-- Rates: round trip, download speed, adb read speed, adb call time, and apkpatch's rebuild speed. This run's round trip and adb call time come from the planning requests; the rest from `<cache root>/rates.json`, a moving average (new sample weight 0.25) updated after every run with bodies of 256 KiB or more and seed streams of 1 MiB or more. Until measured, slow-link defaults (1 s, 200 kB/s, 20 MB/s, 0.15 s, 5 MB/s) apply, so an unknown link leans to delta. `APKDELTA_RATES="bw_Bps=150000,rtt_s=1.5"` pins values; pinned keys are not learned. The file carries `format: 2`; an older file's adb call time (measured with tail) is dropped on load.
+- Rates: round trip, download speed, adb read speed, adb call time, and apkpatch's rebuild speed. This run's round trip and adb call time come from the planning requests; the rest (release-patch rebuild speed `patch_Bps` included) from `<cache root>/rates.json`, a moving average (new sample weight 0.25) updated after every run with bodies of 256 KiB or more and seed streams of 1 MiB or more. Until measured, slow-link defaults (1 s, 200 kB/s, 20 MB/s, 0.15 s, 5 MB/s) apply, so an unknown link leans to delta. `APKDELTA_RATES="bw_Bps=150000,rtt_s=1.5"` pins values; pinned keys are not learned. The file carries `format: 2`; an older file's adb call time (measured with tail) is dropped on load.
 - The plan prints a `link :` line (each rate and its source: pinned, this run, measured, default), a `coalesce :` line when copies were fetched instead, and a `verdict :` line.
 - Patches apps: before downloading, the patch is compared with the full APK: 2x the download time saved against the rebuild time (target size / rebuild speed), plus the same 90% limit. There is no full-download path for them, so a negative verdict warns and marks the app in the batch (declining the batch leaves the update to a manual install). The rebuild speed is learned from each rebuild, the download speed from each patch download.
 
@@ -98,16 +99,26 @@ A delta is used only when it costs less than one full download; otherwise the pl
 - Failed verification removes the partial. If the file used seed bytes or resumed an earlier partial, one full download from byte 0 follows in the same run; a failure then removes it too (exit 4).
 
 ## Delta failure memory
-A seed read failure mid-assembly, or a failed verification of a file containing seed bytes, writes `<app>/state.json`; later runs for that app download in full. `--delta` tries delta again, and success removes the record. Network interruptions and planning problems are not recorded.
+A seed read failure mid-assembly, a failed verification of a file containing seed bytes, or a release patch that cannot be applied writes `<app>/state.json`; later runs for that app download in full. `--delta` tries delta again, and success removes the record. Network interruptions and planning problems are not recorded.
 
 ## Bandwidth line
 Every plan and every finished transfer prints `bandwidth : <used> of a <full> full download: saves <saved> (<pct>%)`, green when something is saved. apkdelta counts the range bytes (the final line includes planning requests); apkpatch counts the patch file plus any entries fetched by range.
+
+## Release patches (bspatch, apd 0.11.0)
+A release may carry patches from older builds of the same app: `<asset stem>.from-<first 16 hex digits of the source SHA-256>.apkpatch`, e.g. `Filen-armv7.from-6398cfdf9f12c260.apkpatch`. They suit apps whose large entries are stored uncompressed (the Android Gradle Plugin's default for native libraries, and for dex from minSdk 28); a changed deflated entry would patch badly, which the 90% limit catches.
+- Format 2, mode `file`: a tar of `manifest.json.xz` (format, mode; source and target SHA-256, size, tag, name) and `ctrl.xz`, `diff.xz`, `extra.xz`, the three streams of one bsdiff over the whole APK, xz with a 4 MiB dictionary.
+- Choice: the installed base.apk's SHA-256 is matched against the names in the release metadata, so it costs no extra request. The patch is used when it fetches at most 90% of the bytes still needed and costs less (cost model above, plus the rebuild) than the planned range delta or full download. `--full` ignores patches; `--delta` takes one even when a full download is cheaper, and after a recorded failure.
+- Apply: the patch is downloaded resumably and checked against its digest; the installed base.apk is opened directly when this process can read it (Termux can on the tablet), else copied over adb first; plain Python rebuilds the APK in about 50 MB of RAM and compares it with the release's SHA-256. The patch file is deleted once the APK is verified.
+- Failure: a patch that does not apply, or an unreadable source, is recorded (Delta failure memory) and the same run goes on with the range delta or full download. A network failure stops the run and keeps the partial patch.
+- Space: patch + new APK + 64 MB, plus the old APK when it has to be copied. Too little means the patch is not used.
+- Making them: the app's repo calls the reusable workflow `.github/workflows/release-patches.yml` (inputs `asset`, `from`, `to`, `count`) in its own job after the release is published, and on demand. `patchgen/release_patches.py` patches from the `count` (default 3) next older releases, or from the tags in `from`; it skips releases without a digest, with the same APK, or signed with another certificate, applies each patch with bspatch.py before uploading it, and leaves existing patches alone. GitHub starts no `release` workflow for a release made with `GITHUB_TOKEN`, so the call has to be a job.
+- First user: koedx/filen-apk-armv7. The user's other apps follow once it works on the tablet, with `count: 5` (they keep 5 dev builds).
 
 ## Signing certificate
 Read from the APK Signing Block (v2, v3, v3.1), else from the v1 META-INF signature file, fetched by range before any download. It is what the APK declares: apkdelta does not verify the signature (Android does at install). After a first-install download the certificate is read again from the verified file and must match the one shown.
 
 ## Patches (apkpatch)
-For apps whose changed entries are large compressed files (Firefox Nightly: `libxul.so` etc.), range deltas save little (83-99% still fetched), so a CI job publishes a binary patch instead.
+Staged patches, for third-party apps (the user's own apps use Release patches). For apps whose changed entries are large compressed files (Firefox Nightly: `libxul.so` etc.), range deltas save little (83-99% still fetched), so a CI job publishes a binary patch instead.
 - Byte parity: a target APK is rebuilt from the raw content of every entry plus its zip metadata (headers, alignment, signing block, central directory, kept verbatim in the patch). Deflated entries are recompressed with stock zlib at the level recorded per entry (AGP packaging: 6 for `.so`/`.dex`, 9 for small files). zlib-ng and Chromium's zlib produce different bytes: both tools refuse a non-stock zlib (self-test vector), and each rebuilt entry is checked by SHA-256, size and CRC-32 of its compressed bytes.
 - Patch file (`.apkpatch`, tar; published as `.apkpatch.age`, see Encryption): `manifest.json.xz` (target URL, size, SHA-256, certificate, per-entry plan), `meta.zst`, one zstd `--patch-from` delta per changed entry of 1 MiB or more, one delta over all smaller changed entries, and new entries with no seed compressed alone.
 - Seed: the installed app read over adb (all split APKs); an AAB stands in for an app installed from Google Play, whose splits Play generated from it. A seed entry whose SHA-256 differs is replaced by a Range fetch of that target entry from the target URL.

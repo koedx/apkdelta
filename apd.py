@@ -58,9 +58,9 @@ def show_installed(inst):
 
 # ---------------------------------------------------------------- release apps (range deltas, release patches)
 
-def plan_patch(a, rel, inst, adb, rates, remote, seed, left, segs, appdir):
-    """The release's patch for the installed build when it is the cheapest way (or --delta and there is no
-    range delta to compare with), else None. Logs why."""
+def plan_patch(a, rel, inst, adb, rates, remote, left, appdir):
+    """The release's patch for the installed build when it beats a full download (or with --delta), else None.
+    Logs why. Uses no network: the patch is matched by name, so a range delta is planned only without one."""
     patch = ap.pick_release_patch(rel, inst, adb)
     if not patch:
         if rel["patches"]:
@@ -68,8 +68,8 @@ def plan_patch(a, rel, inst, adb, rates, remote, seed, left, segs, appdir):
         return None
     patch["token"] = remote.token
     log(f"  patch     : {clean(patch['name'])} ({mb(patch['size'])}) is made from the installed build")
-    worth, reason = ad.release_patch_verdict(patch["size"], rel["size"], left, segs, rates.current(remote, seed)[0])
-    if not worth and not (a.delta and not segs):
+    worth, reason = ad.release_patch_verdict(patch["size"], rel["size"], left, rates.current(remote)[0])
+    if not worth and not a.delta:
         log(f"  verdict   : patch not used: {reason}")
         return None
     log(f"  verdict   : patch: {reason}")
@@ -226,22 +226,23 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
                 f"({'below 1 GiB' if need < ad.GIB else f'{need / ad.GIB:.1f} GiB'})")
             if free < need:
                 raise Fail(f"not enough free space for {appdir}", 2)
-        segs, why, new = ad.decide(a, rel, remote, adb, inst and inst["path"], part, state, rates, ctx,
-                                   need_zip=first and mode != "check")
+        new = None
+        if inst and not a.full and (a.delta or not state.failure()):
+            patch = plan_patch(a, rel, inst, adb, rates, remote, size - part.have, appdir)
+        if not patch:
+            segs, why, new = ad.decide(a, rel, remote, adb, inst and inst["path"], part, state, rates, ctx,
+                                       need_zip=first and mode != "check")
         if first and new:
             certs = ad.signer_certs(remote, *new)
         if part.have:
             log(f"  resume    : {mb(part.have)} already in {part.path}")
         left = size - part.have
-        if inst and not a.full and (a.delta or not state.failure()):
-            patch = plan_patch(a, rel, inst, adb, rates, remote, ctx.get("seed"), left,
-                               segs and ad.trim(segs, part.have), appdir)
         if patch:
             fetch = patch["size"]
             log("  mode      : patch")
             log(f"  download  : {mb(fetch)}, then a rebuild on this device from the installed APK")
             log(f"  bandwidth : {ad.savings(fetch, size)}")
-            log(f"  fallback  : {'range delta' if segs else 'full download'} if the patch fails")
+            log(f"  fallback  : range delta or full download (up to {mb(left)}), planned only if the patch fails")
             row.update(transfer=f"patch {mb(fetch)} of {mb(size)}", full=size, fetch=fetch, via="patch")
         elif segs:
             todo = ad.trim(segs, part.have)
@@ -260,7 +261,8 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
             if part.have:
                 log(f"  fallback  : full download of {mb(size)} if the resumed file fails verification")
             row.update(transfer=f"full {mb(fetch)}", full=size, fetch=fetch, via="full")
-        log(f"  planning used {mb(remote.bytes)} of network in {remote.requests} request(s)")
+        if remote.requests:
+            log(f"  planning used {mb(remote.bytes)} of network in {remote.requests} request(s)")
         log(f"  save to   : {final}")
     if mode == "check":
         log(f"  run       : apd {'install' if row['status'] == 'absent' else 'upgrade'} {name}")
@@ -277,7 +279,11 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
         if patch and use_patch(rel, patch, final, inst, adb, rates, part, state):
             pass
         elif not cached:
-            ad.transfer(rel, final, part, segs, ctx.get("seed"), remote, state)
+            plan = segs
+            if patch:
+                plan, why, _ = ad.decide(a, rel, remote, adb, inst["path"], part, state, rates, ctx, retry=True)
+                log(f"  mode      : {'range delta' if plan else f'full download ({why})'}")
+            ad.transfer(rel, final, part, plan, ctx.get("seed"), remote, state)
             if patch and not state.failure():       # a range delta that worked does not clear a patch failure
                 state.record(rel["tag"], "release patch failed")
             if first and certs:

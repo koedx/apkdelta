@@ -1,5 +1,5 @@
 """CI driver: keep one patch staged from the anchor (the build installed on the tablet) to the newest
-armeabi-v7a Firefox Nightly on archive.mozilla.org, published as a release of the patches repo.
+armeabi-v7a Firefox Nightly on archive.mozilla.org, published as a release of koedx/apkdelta.
 
 usage: python3 -I fenix_nightly.py --anchor JSON --repo OWNER/NAME --work DIR --recipient age1... [--level "--ultra -22"]
 ANCHOR is {"versionCode": N, "sha256": hex, "size": N, "url": archive APK URL}, set by apd (apkpatch engine) after an

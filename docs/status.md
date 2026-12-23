@@ -1,12 +1,13 @@
-# Status — 2026-12-23T10:59Z
+# Status — 2026-12-23T11:32Z
 
 ## UNVERIFIED claims
-- apd 0.11.0 release patches on the tablet: rebuild time (`patch_Bps` default 5 MB/s is a guess), peak memory (47 MB in the workspace), and the whole `apd upgrade filen` run with a patch.
+- apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
+- fenix-nightly.yml on GitHub: it is skipped until the two repo variables are set, so no real run yet.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
-- apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against koedx/apkdelta-patches (repo not created yet: until then that app fails with a GitHub 404, exit 3, seen on the tablet 2026-12-21T07:07Z); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
+- apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against the staged patches (now releases of koedx/apkdelta; nothing staged yet); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
 - apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.
 - Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
@@ -22,6 +23,7 @@
 ## Verified on the tablet
 | Test | Result | Time |
 |---|---|---|
+| 16 `apd upgrade filen --open` (0.11.0, run 8 → run 9 by release patch): free-space preflight, patch matched by the installed SHA-256 and chosen, 15.2 MB at about 0.11 MB/s, base.apk read directly, rebuilt in 21.6 s (7.0 MB/s), SHA-256 OK, `adb install -r` 0:41, versionName 4.0.21, armeabi-v7a, opened by `--open`, process alive 20 s later; cleanup prompt removed runs 6 and 8 (308.7 MB) | pass | 2026-12-23T11:14Z |
 | 14 `apd upgrade amvc` (0.10.0, 2026-12-21T08:00Z, amvc dev-9113a95-run44 to dev-e9c3338-run49): free-space preflight, delta of 3.1 MB in 5 requests (9.8 MB full, 69% saved) with the dd seed reader copying 6.8 MB from the installed APK, assembly 0.19 to 0.81 MB/s, verify OK, prepare broadcast sent (exit 0), `adb install -r` Success in 0:04, versionName 0.0.11, cleanup prompt removed the old run's files; reopen skipped because the app was not running (reopen itself unverified) | pass | 2026-12-21T08:00Z |
 | 13 apd 0.10.0 on `main` (tablet checkout switched from `patches`): `apd --version` prints 0.10.0; `apd check amvc filen tbdm` gives the same results as test 12, exit 100 (updates available); fish Tab completion works as reported by the user | pass | 2026-12-21T07:10Z |
 | 12 apd 0.9.0 first tablet run (checkout was still on branch `patches`, db583ba to 8a770c2, so not 0.10.0): `bin/apd` linked into `~/.local/bin` runs through termux-exec (`type apd` resolves, `apd --version` prints); `apd list` shows all four apps with installed versions via adb (amvc 0.0.11, fenix-nightly 164.0a1 (2016200560), filen 4.0.19, tbdm 0.7.34); `apd check` parses `dumpsys` on Android 10, hashes with toybox `sha256sum` (no fallback line), reports amvc and filen as updates and tbdm as current with a matching sha256; amvc plan: delta, 3.0 MB of 9.8 MB (70% saved); filen plan: full download (delta 97%); fenix-nightly: GitHub 404 as expected, so the summary says 1 app failed and exit is 3 | pass | 2026-12-21T07:07Z |
@@ -48,6 +50,8 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - patchgen/release_patches.py against the real releases (upload stubbed): run 8 patched and checked in 212 s; runs 6 and 5 skipped because they are signed with the old debug certificate.
 - On GitHub (koedx/filen-apk-armv7 patch run 51312194107, 2026-12-23T10:42Z): the reusable workflow made, checked and uploaded the run 8 patch in 3.5 min, byte-identical to the workspace one (sha256 cc471493…). `apd upgrade filen --no-install` against that release (real GitHub, fake adb serving run 8) picked it and rebuilt run 9.
 - `apd upgrade` with the real APKs, mock GitHub and fake adb: patch chosen, applied, verified, both with direct reads and with the copy over adb.
+- Patch against range delta: run 8 → run 9, 15.19 MB against 146.97 MB. Best case for a range delta (run 6 → run 8, the same build re-signed): 0.17 MB against 0.27 MB. With the tablet's rates (160 kB/s, 7 MB/s rebuild, 8.1 MB/s adb read) the estimated times are 117 s against 926 s, and 23 s against 21 s.
+- Firefox, whole path (workspace, stub gh, zstd -19): installed build 2016200560 (archive 2026-12-06-21-27-59) → 2016203728 (2026-12-23-09-36-33): 53.4 MB encrypted patch of 137.7 MB, 2 min 19 s to make; `apd install FILE --seed-apk` decrypted it and rebuilt the target byte-exact. It needs 467 MB of free space.
 - Tablet (2026-12-23T10:13Z): Termux reads /data/app/io.filen.app-…/base.apk directly (mode 0644, path from `adb shell pm path`); sha256sum of 154.4 MB took 0.88 s; 876 MB of RAM available.
 
 ## Patch-format study (Claude workspace, Linux x86-64, 2026-12-08T10:14Z)
@@ -108,12 +112,9 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 3b. DONE (local tests): package-manager verbs, aliases, `check` table, `upgrade` menu, fish completions (apd 0.7.0, 2026-12-18T08:40Z, decisions.md).
 3c. DONE (local tests): `bin/apd` launcher on PATH replaces the `apd` fish function (apd 0.7.1, 2026-12-18T10:20Z, decisions.md); dotfiles `conf.d/path.fish` puts `~/.local/bin` on PATH.
 3d. DONE (local tests): `apd list` (0.8.0, 2026-12-18T10:30Z) and reopen after install carried over from apkdelta 0.3.0 with `patches` merged into `main` (apd 0.9.0, 2026-12-18T10:32Z, decisions.md); 119 tests pass.
-4. The user creates `koedx/apkdelta-patches` (public). Claude attaches it (push), adds `.github/workflows/fenix-nightly.yml` from `patchgen/caller-fenix-nightly.yml` (use `@main`; `patches` is merged). The user sets the repo variables `PATCH_AGE_RECIPIENT` (public key from `age-keygen` on the tablet) and `FENIX_NIGHTLY_ANCHOR` (set by `apd install FILE` or `apd anchor`).
-5. Tablet: `pkg install zstd age`; `age-keygen -o ~/.config/apkdelta/age-key.txt`; remove the `apkdelta.fish` and `apkpatch.fish` function links, link `bin/apd` into `~/.local/bin` and the completion file (README); `apd install` the local 161 to 164 patch (`fenix-nightly-2016193655-to-2016200560.apkpatch`, unencrypted; it moves the anchor); verify the first CI patch with `apd upgrade fenix-nightly`; run a real delta with the dd seed reader; tablet tests 7, 8 and 9; then merge `patches` into `main` and record the tablet tests above.
-5a. Tablet: `git pull` in the clone, then `apd upgrade filen` with the run 8 → run 9 patch; record time and memory.
-5b. After 5a: add the release-patches job to the user's other apps (`count: 5`); measure patch sizes for real code changes.
+4. DONE: Firefox's staged patches live in koedx/apkdelta itself; no apkdelta-patches repo (decisions.md, 2026-12-23).
+5. Tablet: install zstd and age, make the age key, set the repo variable `PATCH_AGE_RECIPIENT`, then `apd anchor fenix-nightly URL` with the installed build's archive URL (2016200560 is 2026-12-06-21-27-59), which starts the workflow; then `apd upgrade fenix-nightly`.
+5a. DONE: Filen run 8 → run 9 by release patch (test 16).
+5b. Next: add the release-patches job to the user's other apps (`count: 5`); measure patch sizes for real code changes.
 6. Staged patches (Firefox), per-entry mode of format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, reusing bspatch.py, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
-
-## Open question for the user
-- Where Firefox's staged patches live: the separate repo koedx/apkdelta-patches (step 4, not created) or releases of koedx/apkdelta itself. The patch workflow proposal approved on 2026-12-23 says koedx/apkdelta; config and docs still say apkdelta-patches. Advice given: use koedx/apkdelta. Nothing changes until the user answers.

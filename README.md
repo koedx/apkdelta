@@ -31,7 +31,7 @@ apd <verb> -h                  # a verb's options; Tab completes verbs, apps, ca
 ```
 
 Each app in `apps/` updates one way: from GitHub release assets (most apps), by a patch the release carries
-for the installed build, a range delta or a full download, whichever is cheapest; or by binary patches staged by CI in koedx/apkdelta-patches (Firefox Nightly: `apps/fenix-nightly.toml`; first install
+for the installed build, a range delta or a full download, whichever is cheapest; or by binary patches staged by CI as releases of this repo (Firefox Nightly: `apps/fenix-nightly.toml`; first install
 by hand, then `apd anchor fenix-nightly URL`). A delta is used only when it is cheaper than a full download
 (docs/design.md "Worth-it gate"). Options: `--full`, `--delta`, `--no-install`, `--serial S`.
 

@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.11.0"
+APP_VERSION = "0.11.1"
 REVISION_DATE = "2026-12-23 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -755,15 +755,14 @@ def verdict(todo, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
     return True, detail
 
 
-def release_patch_verdict(patch, full, left, segs, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
-    """(worth, reason) for a release patch against the best other way to get the same APK: the planned
-    range delta (segs), else a full download of the `left` bytes."""
+def release_patch_verdict(patch, full, left, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+    """(worth, reason) for a release patch against a full download of the `left` bytes. Range deltas are not
+    compared: a patch fetches less than one even when they are at their best (docs/status.md)."""
     pct = 100.0 * patch / left if left else 100.0
     mine = r["rtt_s"] + w * patch / r["bw_Bps"] + full / r["patch_Bps"]
-    other = cost(segs, r, w) if segs else r["rtt_s"] + w * left / r["bw_Bps"]
-    detail = (f"{mb(patch)} to fetch and ~{full / r['patch_Bps']:.0f} s of rebuilding, against "
-              f"{mb(sum(e - s for k, s, e, _ in segs if k == 'fetch') if segs else left)} "
-              f"by {'range delta' if segs else 'full download'}")
+    other = r["rtt_s"] + w * left / r["bw_Bps"]
+    detail = (f"{mb(patch)} to fetch and ~{full / r['patch_Bps']:.0f} s of rebuilding, against {mb(left)} "
+              f"by full download")
     if pct > max_pct:
         return False, f"the patch is {pct:.0f}% of the bytes still needed (limit {max_pct}%); {detail}"
     return mine < other, detail
@@ -1420,9 +1419,10 @@ def delete_files(files, title, question):
 
 # ---------------------------------------------------------------- delta or full
 
-def decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=False):
+def decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=False, retry=False):
     """Delta plan or full download for rel: (segs or None, why it is full, parsed release zip or None).
-    need_zip parses the release zip even for a full download (first install: certificate). The seed,
+    need_zip parses the release zip even for a full download (first install: certificate). retry plans a
+    delta despite a recorded failure (this run's patch has just failed, a range delta may still work). The seed,
     once opened, is kept in ctx["seed"] so its timings are learned. Logs the link, coalesce and verdict."""
     size = rel["size"]
     segs = why = new = None
@@ -1431,7 +1431,7 @@ def decide(a, rel, remote, adb, seed_path, part, state, rates, ctx, need_zip=Fal
         why = "--full"
     elif not seed_path:
         why = "no installed APK to use as seed"
-    elif failed and not a.delta:
+    elif failed and not (a.delta or retry):
         why = (f"a delta failed for this app on {clean(failed.get('utc'))} "
                f"({clean(failed.get('reason'))}); --delta retries")
     if not why or need_zip:

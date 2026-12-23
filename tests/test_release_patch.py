@@ -187,6 +187,7 @@ class ReleasePatch(base.Base):
     def test_check_reports_the_patch(self):
         self.assertEqual(self.check(), 100, self.log)
         self.assertRegex(self.log, r"ex +differs .* patch\n")
+        self.assertEqual(self.hub.served, 0)         # no range delta is planned when a patch fits
         self.assertFalse(os.path.exists(self.final))
 
     def test_other_installed_build_ignores_the_patch(self):
@@ -225,6 +226,22 @@ class ReleasePatch(base.Base):
         self.ok("--delta")                           # a retry that works clears the record
         self.assertIn("mode      : patch", self.log)
         self.assertFalse(os.path.exists(self.state()))
+
+    def test_failed_patch_plans_a_range_delta(self):
+        import random
+        rnd = random.Random(4)
+        lib = rnd.randbytes(5_000_000)
+        make = lambda n: base.make_apk(os.path.join(self.tmp, n), [("a.dex", rnd.randbytes(200_000)), ("b.so", lib)],
+                                       self.cert)
+        self.v1, self.v2 = make("v1.apk"), make("v2.apk")
+        self.hub.add("v2", self.v2)
+        self.attach(data=os.urandom(50_000))
+        self.ok()
+        self.assertIn("the patch failed", self.log)
+        self.assertIn("mode      : range delta", self.log)
+        self.assertLess(self.hub.served, 600_000)
+        self.assertUpdated()
+        self.assertIn("release patch failed", self.read(self.state()).decode())
 
     def test_garbage_patch_falls_back(self):
         self.attach(data=os.urandom(50_000))

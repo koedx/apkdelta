@@ -940,6 +940,7 @@ def describe(tag, asset, private=False):
     # A private repo's browser URL needs a web login; its API asset URL takes the token.
     url = asset["url"] if private else asset["browser_download_url"]
     return dict(tag=tag, name=asset["name"], size=asset["size"], sha=m.group(1), url=url,
+                uploaded=asset.get("created_at") or "",
                 patches=[dict(describe(tag, p, private), src=p["src"]) for p in asset.get("patches", ())])
 
 

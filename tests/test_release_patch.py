@@ -362,6 +362,10 @@ class Maker(base.Base):
         rc, up = self.make("--from", "b-run8", "--to", "c-run9")
         self.assertEqual((rc, len(up)), (0, 1), self.log)
         self.assertIn("already on the release", self.log)
+        rel["assets"][0]["created_at"] = "2026-01-02T00:00:00Z"      # the APK was replaced after the patch
+        rel["assets"][1]["created_at"] = "2026-01-01T00:00:00Z"
+        rc, up = self.make("--from", "b-run8", "--to", "c-run9")
+        self.assertEqual((rc, len(up)), (0, 2), self.log)
 
 
 if __name__ == "__main__":

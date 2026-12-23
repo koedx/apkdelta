@@ -1,8 +1,8 @@
-# Status — 2026-12-23T12:14Z
+# Status — 2026-12-23T12:22Z
 
 ## UNVERIFIED claims
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
-- fenix-nightly.yml on GitHub: the first real run (51329087926, 2026-12-23T12:11Z) refused the post-quantum recipient; fixed, see decisions.md. Decrypting on the tablet and its time are untested.
+- Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
@@ -52,6 +52,15 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - `apd upgrade` with the real APKs, mock GitHub and fake adb: patch chosen, applied, verified, both with direct reads and with the copy over adb.
 - Patch against range delta: run 8 → run 9, 15.19 MB against 146.97 MB. Best case for a range delta (run 6 → run 8, the same build re-signed): 0.17 MB against 0.27 MB. With the tablet's rates (160 kB/s, 7 MB/s rebuild, 8.1 MB/s adb read) the estimated times are 117 s against 926 s, and 23 s against 21 s.
 - Firefox, whole path (workspace, stub gh, zstd -19): installed build 2016200560 (archive 2026-12-06-21-27-59) → 2016203728 (2026-12-23-09-36-33): 53.4 MB encrypted patch of 137.7 MB, 2 min 19 s to make; `apd install FILE --seed-apk` decrypted it and rebuilt the target byte-exact. It needs 467 MB of free space.
+- fenix-nightly.yml on GitHub: run 51329679522 (2026-12-23T12:14Z) staged 2016200560 → 2016203728 as a 37.7 MB encrypted patch (full 137.7 MB) in 3.5 min; the runner's zlib is stock 1.3.1.
+- The user's other apps, newest dev build, maker run against the real releases with uploads stubbed (2026-12-23 UTC). Every large entry is stored, so whole-file patches fit:
+
+| App | Full | Patch from the previous build | From the oldest kept | Range delta (previous) | Time for all |
+|---|---|---|---|---|---|
+| amvc run 49 | 9.80 MB | 0.03 MB | 0.48 MB | 2.98 MB | 4 patches, 25 s |
+| tbdm run 219 | 5.40 MB | 0.65 MB | 0.99 MB | 5.24 MB | 9 patches, 67 s |
+| InExact run 30 | 4.64 MB | 0.37 MB | 0.77 MB | 4.57 MB | 4 patches, 27 s |
+
 - Tablet (2026-12-23T10:13Z): Termux reads /data/app/io.filen.app-…/base.apk directly (mode 0644, path from `adb shell pm path`); sha256sum of 154.4 MB took 0.88 s; 876 MB of RAM available.
 
 ## Patch-format study (Claude workspace, Linux x86-64, 2026-12-08T10:14Z)
@@ -115,6 +124,6 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 4. DONE: Firefox's staged patches live in koedx/apkdelta itself; no apkdelta-patches repo (decisions.md, 2026-12-23).
 5. Tablet: install zstd and age, make the age key, set the repo variable `PATCH_AGE_RECIPIENT`, then `apd anchor fenix-nightly URL` with the installed build's archive URL (2016200560 is 2026-12-06-21-27-59), which starts the workflow; then `apd upgrade fenix-nightly`.
 5a. DONE: Filen run 8 → run 9 by release patch (test 16).
-5b. Next: add the release-patches job to the user's other apps (`count: 5`); measure patch sizes for real code changes.
+5b. Drafted 2026-12-23, waiting for the user's review: a `patches` job in amvc (count 4), tbdm (count 9) and InExact (count 4), i.e. from every older dev build each keeps.
 6. Staged patches (Firefox), per-entry mode of format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, reusing bspatch.py, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus

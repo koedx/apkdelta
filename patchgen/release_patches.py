@@ -4,7 +4,8 @@ usage: python3 -I release_patches.py --repo OWNER/NAME --asset GLOB [--from "TAG
 Needs gh (GH_TOKEN), bsdiff (apt). Run by .github/workflows/release-patches.yml. Format: ../bspatch.py.
 Each patch is applied with apd's own applier and compared with the release digest before it is uploaded.
 Skipped, with the reason: a release without a digest, the same APK, one signed with another certificate
-(Android refuses that update), a patch that already exists, and one above 90% of the full APK. A tag
+(Android refuses that update), a patch that already exists (unless the APK was uploaded again after it, as a
+re-run of a build does: then it is made anew), and one above 90% of the full APK. A tag
 given with --from that cannot be patched is an error; an automatically chosen one is only reported.
 """
 import argparse, os, subprocess, sys, time
@@ -95,7 +96,7 @@ def main(argv=None):
     say(f"target {target['tag']} ({target['name']}, {ad.mb(target['size'])}); "
         f"from: {', '.join(r['tag'] for r in sources) or 'nothing older'}")
     os.makedirs(a.work, exist_ok=True)
-    have = {q["name"] for q in target["patches"]}
+    have = {q["name"] for q in target["patches"] if q["uploaded"] >= target["uploaded"]}
     refused, new = 0, None
     for src in sources:
         name = bspatch.patch_name(target["name"], src["sha"])
@@ -120,7 +121,7 @@ def main(argv=None):
             say(f"{src['tag']}: skipped, {why}")
             refused += bool(asked)
             continue
-        subprocess.run(["gh", "release", "upload", target["tag"], out, "--repo", a.repo], check=True)
+        subprocess.run(["gh", "release", "upload", target["tag"], out, "--repo", a.repo, "--clobber"], check=True)
         have.add(name)
         say(f"{src['tag']}: {name}, {ad.mb(size)} instead of {ad.mb(target['size'])} "
             f"(made and checked in {took:.0f} s)")

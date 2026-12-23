@@ -1,8 +1,8 @@
-# Status — 2026-12-23T11:32Z
+# Status — 2026-12-23T12:14Z
 
 ## UNVERIFIED claims
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
-- fenix-nightly.yml on GitHub: it is skipped until the two repo variables are set, so no real run yet.
+- fenix-nightly.yml on GitHub: the first real run (51329087926, 2026-12-23T12:11Z) refused the post-quantum recipient; fixed, see decisions.md. Decrypting on the tablet and its time are untested.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
 - apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).

@@ -121,6 +121,20 @@ class EncryptedTest(unittest.TestCase):
         self.assertEqual(sha(os.path.join(self.d, "apks", "demo", "t2", "new.apk")), sha(self.new))
         self.assertTrue(os.path.exists(self.enc))                  # kept for reruns
 
+    def test_post_quantum_key(self):
+        key = os.path.join(self.d, "pq.txt")
+        r = subprocess.run(["age-keygen", "-pq", "-o", key], capture_output=True, text=True)
+        if r.returncode:
+            self.skipTest("this age has no post-quantum keys (needs 1.3)")
+        pub = r.stderr.split("ublic key: ")[1].split()[0]
+        os.rename(self.enc, self.enc + ".x25519")
+        plain = os.path.join(self.d, "p.apkpatch")
+        with mock.patch("builtins.print"):
+            mkpatch.make(self.old, self.new, plain, "demo", "https://example.invalid/new.apk", "t2", 1, 2,
+                         "0" * 64, "com.example.app", level="-3")
+        self.enc = mkpatch.encrypt(plain, pub)
+        self.assertEqual(self.apply("--identity", key), 0, self.log)
+
     def test_wrong_identity_is_a_clear_error(self):
         other = os.path.join(self.d, "other.txt")
         subprocess.run(["age-keygen", "-o", other], capture_output=True, check=True)
@@ -137,6 +151,12 @@ class PublishTest(unittest.TestCase):
     def test_no_recipient_refuses(self):
         with tempfile.NamedTemporaryFile() as f, self.assertRaises(SystemExit):
             mkpatch.encrypt(f.name, "")
+
+    def test_recipients(self):
+        ok = mkpatch.RECIPIENT.fullmatch
+        self.assertTrue(ok("age1" + "q" * 58) and ok("age1pq1" + "q" * 1952))
+        for bad in ("age1" + "q" * 57, "age1pq1" + "q" * 100, "AGE-SECRET-KEY-1QQ", "ssh-ed25519 AAAA"):
+            self.assertFalse(ok(bad), bad)
 
     def test_notes_are_neutral(self):
         notes = fenix_nightly.release_notes(136_800_000, 62_000_000)

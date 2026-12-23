@@ -179,3 +179,8 @@ Supersedes: the separate repo in 2026-12-08T06:20Z "Binary patches for apps that
 What: When the release has a patch for the installed build, apd compares it with a full download only and skips planning the range delta (3 requests, 0.2 MB and some adb reads for Filen). A range delta is planned when no patch fits, when the patch is not worth it, or after a patch has failed in the same run.
 Why: User question (2026-12-23). A patch fetched less in both measured cases, the re-signed build that suits range deltas best included, so the comparison only cost time and bandwidth.
 Supersedes: "the cheapest of patch, range delta and full download" in the entry on release patches of the same day.
+
+## 2026-12-23T12:14Z — Post-quantum age keys are accepted; the workflow pins its age
+What: Patch recipients may be `age1pq1...` keys as well as X25519 `age1...` keys. fenix-nightly.yml installs age v1.3.2 from its GitHub release, checked against a pinned SHA-256, instead of Ubuntu's package.
+Why: `age-keygen` on the tablet made a post-quantum key, which the format check refused and Ubuntu's age 1.2.1 could not have encrypted to. Accepting it avoids making a new key and works with what current age creates.
+Supersedes: age from apt in the workflow.

@@ -118,7 +118,7 @@ def main():
                     help="age public key (age1...) the patch is encrypted to; required")
     a = ap.parse_args()
     a.recipient = a.recipient.strip()
-    if not re.fullmatch(r"age1[0-9a-z]{58}", a.recipient):
+    if not mkpatch.RECIPIENT.fullmatch(a.recipient):
         raise SystemExit("no valid age recipient (repo variable PATCH_AGE_RECIPIENT): refusing to publish "
                          "an unencrypted patch")
     if not a.anchor.strip():

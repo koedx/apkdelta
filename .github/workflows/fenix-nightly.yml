@@ -28,9 +28,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Tools
+        env:
+          # Pinned: Ubuntu's age (1.2.1) cannot encrypt to the post-quantum keys that age 1.3+ makes.
+          AGE_VERSION: v1.3.2
+          AGE_SHA256: cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
         run: |
           command -v zstd || sudo apt-get install -y zstd
-          command -v age || { sudo apt-get update && sudo apt-get install -y age; }
+          curl -fL --retry 5 --no-progress-meter -o "$RUNNER_TEMP/age.tgz" "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-linux-amd64.tar.gz"
+          echo "$AGE_SHA256  $RUNNER_TEMP/age.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age.tgz" -C "$RUNNER_TEMP" age/age
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/age:$PATH"
           zstd --version
           age --version
           /usr/bin/python3 --version

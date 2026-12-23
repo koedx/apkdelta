@@ -1,4 +1,4 @@
-# Status — 2026-12-23T10:34Z
+# Status — 2026-12-23T10:59Z
 
 ## UNVERIFIED claims
 - apd 0.11.0 release patches on the tablet: rebuild time (`patch_Bps` default 5 MB/s is a guess), peak memory (47 MB in the workspace), and the whole `apd upgrade filen` run with a patch.
@@ -46,6 +46,7 @@ Test 5 detail: `adb kill-server` during the copy ended `adb exec-out` with exit 
 - Filen run 8 → run 9 (154.4 → 150.9 MB): bsdiff 4.3 took 125 s and 1.3 GB; the patch is 15,185,920 B. Streams: ctrl 0.76, diff 4.74, extra 9.68 MB. xz dictionaries of 4, 8, 16 and 64 MiB differ by less than 10 kB in total, so 4 MiB is used.
 - bspatch.py rebuilt run 9 byte-exact in 1.7 s with 47 MB peak memory (old file read from disk; the earlier 310 MB was stock bspatch, which loads everything).
 - patchgen/release_patches.py against the real releases (upload stubbed): run 8 patched and checked in 212 s; runs 6 and 5 skipped because they are signed with the old debug certificate.
+- On GitHub (koedx/filen-apk-armv7 patch run 51312194107, 2026-12-23T10:42Z): the reusable workflow made, checked and uploaded the run 8 patch in 3.5 min, byte-identical to the workspace one (sha256 cc471493…). `apd upgrade filen --no-install` against that release (real GitHub, fake adb serving run 8) picked it and rebuilt run 9.
 - `apd upgrade` with the real APKs, mock GitHub and fake adb: patch chosen, applied, verified, both with direct reads and with the copy over adb.
 - Tablet (2026-12-23T10:13Z): Termux reads /data/app/io.filen.app-…/base.apk directly (mode 0644, path from `adb shell pm path`); sha256sum of 154.4 MB took 0.88 s; 876 MB of RAM available.
 

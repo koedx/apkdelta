@@ -74,13 +74,13 @@ Options: `check`, `upgrade` and `install` take `--full|--delta`; `upgrade` and `
 The cause comes from `adb devices` and two Android properties that Termux can read, `service.adb.tcp.port` and `init.svc.adbd`:
 | Cause | Seen as | apd does |
 |---|---|---|
-| USB debugging off | port 5555 set, adbd not running (or running without answering: then "off and on") | Says what comes next, asks one `[y/N]`, opens Developer options at the USB debugging switch (Termux's `am`, else `/system/bin/am`), waits, brings Termux back to the front through adb, continues the same run. Declined or no answer (EOF): stops |
+| USB debugging off | port 5555 set, adbd not running (or running without answering: then "off and on") | Says what comes next, asks one `[y/N]`, opens Developer options (Termux's `am`, else `/system/bin/am`) with `--activity-no-history`, so that the screen closes when the user leaves it, waits, brings Termux back to the front through adb, continues the same run. Declined or no answer (EOF): stops |
 | Rebooted | port property empty | Says that a second device must run `adb tcpip 5555` over USB; stops |
 | Unauthorized | device state `unauthorized` | Says to accept "Allow USB debugging?" on the screen, waits, continues. Does not reconnect meanwhile, so the question stays up |
 | Offline | device state `offline` | Disconnects and reconnects once (every verb); if it stays offline, says to turn USB debugging off and on; stops |
 | Other | another port, no Android properties, no adb | Shows adb's own answer; stops |
 
-All guidance is printed before the question, because the settings screen covers whatever comes after it. Outside Termux nothing is brought to the front and the guidance says to come back.
+All guidance is printed before the question, because the settings screen covers whatever comes after it. Outside Termux nothing is brought to the front and the guidance says to come back. The screen can't be opened at the switch itself: Settings (Android 10 and 14 source) reads its scroll hint only from a nested bundle, which `am` can't build, so the guidance names the section.
 
 The wait lasts up to 2 minutes with a visible countdown, looks every 2 s and ends with the cause as it is then. apd never changes the USB debugging setting itself. A device lost after the download fails that install with its cause and keeps the APK (exit code 1).
 

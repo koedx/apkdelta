@@ -1,6 +1,7 @@
-# Status — 2026-12-24T05:55Z
+# Status — 2026-12-24T07:51Z
 
 ## UNVERIFIED claims
+- apd 0.12.0's adb preflight on the tablet (test 10; local tests and the real adb client in the workspace only): with USB debugging off, `service.adb.tcp.port` stays 5555 and `init.svc.adbd` is not `running`; Termux's `am` (or `/system/bin/am`) opens Developer options; Termux keeps polling while Settings is in front; after a reboot the port property is empty; a connection waiting for authorization goes on once it is accepted. Seen on the tablet with debugging on (2026-12-24T07:42Z): Termux reads both properties (`5555`, `running`), and `settings get global adb_enabled` is refused.
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
@@ -79,6 +80,9 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - Costs: bsdiff on libxul 85-148 s. Zucchini gen libxul 246-279 s, 1.97 GB RSS; apply 3.6 s, 323 MB RSS; DEX gen 42-68 s, ≤ 210 MB.
 - Termux (arm, checked 2026-12-08 UTC): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
 
+## Verified in the workspace (Linux, not the tablet), 2026-12-24 UTC
+- apd 0.12.0 adb preflight: 163 local tests pass (10 skipped: fish and two tools missing), 12 of them on the preflight (every cause, wait and continue, declined, timeout, no network use before it). Run with the real adb 34.0.4 client and stand-ins for `getprop` and `am`: adb's answer shown, countdown redrawn on one line, exit code 2.
+
 ## Verified in the workspace (Linux, not the tablet), 2026-12-08 UTC
 - Firefox Nightly 164.0a1 (2026-12-06T21:27:59Z build) rebuilt from raw entries with stock zlib: SHA-256 identical (3866cf2f...0a0c); 4,073 entries, 0 literals, 489 KB metadata.
 - apkpatch from simulated Play splits of the 161.0a1 AAB (2016193655): 62.0 MB patch, byte-exact result in 10 s; zlib-ng refused at preflight.
@@ -112,6 +116,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
 9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
+10. Adb preflight (0.12.0): turn USB debugging off, then `apd check tbdm` (names the cause, asks nothing) and `apd upgrade tbdm`: answer `y`, turn USB debugging on in the screen that opens, return to Termux; the run goes on. Repeat and answer `n`: it stops with exit code 2.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
@@ -129,7 +134,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
 
 ## Proposed 2026-12-24, waiting for the user
-apd 0.12.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
+apd 0.13.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
 - Today every network error is treated alike: `Remote.stream` retries 4 times (waits 2, 4, 6, 8 s), also for a permanent HTTP error such as 404 and while the tablet is offline; the release metadata request (`http_json`) is not retried at all. Resume, skip-if-verified and atomic rename already work.
 - Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
 - Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.

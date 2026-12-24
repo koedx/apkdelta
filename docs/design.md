@@ -59,7 +59,7 @@ Options: `check`, `upgrade` and `install` take `--full|--delta`; `upgrade` and `
 `~/dev/apkdelta/apks/<app>/<tag>/<asset>` with a `<asset>.sha256` sidecar (`sha256 size`), and `rates.json` (Worth-it gate) at the root; `--dir` or `APKDELTA_APKS` overrides the root. This is the one place for every app's APKs: they are a re-downloadable cache plus apkdelta's own state, so they stay with the tool, not in project folders. Characters unsafe in a directory name are percent-encoded. A verified cached tag installs with no network.
 
 ## Flow (upgrade and install)
-1. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device. With none online, `adb connect localhost:5555` is tried once.
+1. Device: serial from `--serial`, else `ANDROID_SERIAL`, else `localhost:5555`, `127.0.0.1:5555` or `emulator-5554`, else the only online device (the three loopback names count as one device). With none online, `adb connect localhost:5555` is tried once and its answer shown. Still none: see Adb preflight.
 2. Per app, the same survey as `check`: release (a given tag from the cache first; otherwise REST metadata, then cache), installed build, status. `upgrade` plans only apps whose status is update.
 3. Plan per app: free space (bytes still to write + 64 MB), delta or full (cost model, see Worth-it gate), bytes to fetch, fallback cost, target path; for a patches app the staged patch and its verdict. On a first install, or when the installed state is unknown, the signing certificate is shown; if it cannot be read, nothing is installed. A failing app becomes an error in the summary and the others go on.
 4. A summary, then the numbered batch, then one confirmation covering every download, rebuild, install and anchor move chosen: with no app names, a menu (Enter = all, `1 3` or `2-4` = those, `^2` = all but 2, `n` = none; an unreadable answer is asked again, up to three times, then none); with names, one `[y/N]` (with one app the question names it). `--dry-run` stops before it and writes nothing. The menu stands in for the user's one-`[y/N]`-per-batch rule: choosing apps is the explicit yes (approved 2026-12-18 UTC).
@@ -67,6 +67,20 @@ Options: `check`, `upgrade` and `install` take `--full|--delta`; `upgrade` and `
 6. Before installing, apd asks the app to get ready: `am broadcast -n <pkg>/app.softfog.core.update.PrepareUpdateReceiver -a app.softfog.core.PREPARE_UPDATE` (SoftFog Core D-015; only the shell user may send it). A SoftFog app runs its busy hook (tbdm pauses a running download, which the new version resumes) and answers `data="ready"`; `data="busy: <reason>"` stops the install with that reason and keeps the APK. An app without SoftFog Core doesn't answer and installs as before. After a failed install apd sends `app.softfog.core.UPDATE_ABANDONED` to an app that said ready, so it resumes its work.
 7. Android stops an app while it replaces it and never reopens it. If the app was running before the install (`pidof`), apd opens it again afterwards with `monkey -p <pkg> -c android.intent.category.LAUNCHER 1`; `--open` always opens it, `--no-open` never does. A patches app is installed the same way.
 7. One more `[y/N]` offers what the batch left behind: cached files in older tag directories (by file time) of each installed release app, and the built APK and patch files of each patches app. Nothing is deleted otherwise.
+
+## Adb preflight
+`upgrade`, `install` (unless `--no-install`), `install FILE` (unless `--no-install` with `--seed-apk`) and `anchor` can't work without a device, so they settle it first, before any network use. If the device can't be had, they stop with exit code 2 and nothing downloaded or changed. `check`, `list` and `install --no-install` ask nothing: they name the cause in a warning and go on without the device. An app name without a usable config is reported before adb is asked about.
+
+The cause comes from `adb devices` and two Android properties that Termux can read, `service.adb.tcp.port` and `init.svc.adbd`:
+| Cause | Seen as | apd does |
+|---|---|---|
+| USB debugging off | port 5555 set, adbd not running (or running without answering) | One `[y/N]`, then opens Developer options (Termux's `am`, else `/system/bin/am`), waits, continues the same run. Declined or no answer (EOF): stops |
+| Rebooted | port property empty | Says that a second device must run `adb tcpip 5555` over USB; stops |
+| Unauthorized | device state `unauthorized` | Says to accept "Allow USB debugging?" on the screen, waits, continues. Does not reconnect meanwhile, so the question stays up |
+| Offline | device state `offline` | Disconnects and reconnects once (every verb); if it stays offline, says to turn USB debugging off and on; stops |
+| Other | another port, no Android properties, no adb | Shows adb's own answer; stops |
+
+The wait lasts up to 2 minutes with a visible countdown, looks every 2 s and ends with the cause as it is then. apd never changes the USB debugging setting itself. A device lost after the download fails that install with its cause and keeps the APK (exit code 1).
 
 ## Check
 `apd check [app ...]` (default: every app in the config directory) asks nothing, downloads nothing beyond planning requests and writes nothing but `rates.json`.

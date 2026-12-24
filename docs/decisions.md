@@ -189,3 +189,9 @@ Supersedes: age from apt in the workflow.
 What: Each app's build workflow has a `patches` job after its publish step, calling release-patches.yml with `count` 4 (amvc, armeabi-v7a APK only), 9 (tbdm) and 4 (InExact): every older dev build the app keeps.
 Why: The user approved the drafted changes (lgtm, 2026-12-24). Patches are 0.03 to 1.0 MB where range deltas are 3 to 5 MB; making them takes about a minute per build.
 Supersedes: the count of 5 in the entry on release patches of 2026-12-23.
+
+## 2026-12-24T07:51Z — Adb preflight: name the cause, guide and wait
+What: apd 0.12.0. `upgrade`, `install` and `anchor` make sure of an adb device before any network use. Without one they name the cause (USB debugging off, rebooted, unauthorized, offline). When USB debugging is off they offer, with one `[y/N]`, to open Developer options, wait up to 2 minutes and continue the same run; otherwise they stop with exit code 2. `check`, `list` and `--no-install` only name the cause. adb connect's own answer is shown. An explicit serial that is not online is an error at once.
+Why: `apd upgrade tbdm` with USB debugging switched off still queried GitHub and ended with "nothing to do" and exit 0, although one switch brings adb back (port 5555 stays set). The user approved "guide and wait" (2026-12-24).
+Not done: turning USB debugging on by itself. It needs WRITE_SECURE_SETTINGS for Termux, a lasting permission for every Termux process, and would undo a switch the user may have turned off on purpose.
+Supersedes: `install` without a device downloading the full APK and failing at the install step; several devices online being a warning for `upgrade` and `install`.

@@ -20,12 +20,22 @@ FAKE_ADB = r'''#!/usr/bin/env python3
 import os, re, subprocess, sys
 env = os.environ
 args = sys.argv[1:]
-devices = [d for d in env.get("FAKE_DEVICES", "emulator-5554").split(",") if d]
+# FAKE_DEVICES: "name[=state],..."; with ";" it is a sequence, one step further at each `adb devices`.
+steps, turns = env.get("FAKE_DEVICES", "emulator-5554").split(";"), env["FAKE_LOG"] + ".turns"
+turn = os.path.getsize(turns) if os.path.exists(turns) else 0
+if args[0] == "devices":
+    turn += 1
+    with open(turns, "a") as f: f.write("x")
+now = [(d.split("=") + ["device"])[:2] for d in steps[min(max(turn, 1), len(steps)) - 1].split(",") if d]
+devices = [name for name, state in now if state == "device"]
 if args[0] == "devices":
     print("List of devices attached")
-    for d in devices: print(d + "\tdevice")
+    for d in now: print("\t".join(d))
     sys.exit(0)
-if args[0] == "connect": sys.exit(0)
+if args[0] in ("connect", "disconnect", "reconnect"):
+    with open(env["FAKE_LOG"] + ".calls", "a") as f: f.write(" ".join(args) + "\n")
+    if args[0] == "connect": print("* daemon started successfully", file=sys.stderr); print(env.get("FAKE_ANSWER", ""))
+    sys.exit(0)
 assert args[0] == "-s"
 serial, verb, rest = args[1], args[2], args[3:]
 if serial not in devices: sys.exit("error: device not found")
@@ -72,6 +82,17 @@ elif verb == "install":
     if env.get("FAKE_INSTALL_FAIL"): sys.exit(1)
     print("Success")
 '''
+
+
+# Android's getprop (FAKE_PORT unset: not on Android) and `am`, Termux's or the system's.
+FAKE_GETPROP = """#!/bin/sh
+[ -n "${FAKE_PORT+x}" ] || exit 1
+case "$1" in service.adb.tcp.port) echo "$FAKE_PORT";; init.svc.adbd) echo "$FAKE_ADBD";; esac
+"""
+FAKE_AM = """#!/bin/sh
+echo "NAME $*" >> "$FAKE_LOG.am"
+case " $FAKE_AM_FAIL " in *" NAME "*) echo "Error: Activity not started"; esac
+"""
 
 
 def make_apk(path, entries, cert=None, v1=None):
@@ -211,6 +232,15 @@ class Base(unittest.TestCase):
         with open(j("bin", "adb"), "w") as f:
             f.write(FAKE_ADB)
         os.chmod(j("bin", "adb"), 0o755)
+        os.makedirs(j("system"))
+        for path, text in ((j("system", "getprop"), FAKE_GETPROP), (j("bin", "am"), FAKE_AM.replace("NAME", "termux")),
+                           (j("system", "am"), FAKE_AM.replace("NAME", "system"))):
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, 0o755)
+        patch = mock.patch.object(ad, "SYSTEM_BIN", j("system"))
+        patch.start()
+        self.addCleanup(patch.stop)
         rnd = random.Random(1)
         lib, assets, small = rnd.randbytes(5_000_000), rnd.randbytes(2_000_000), rnd.randbytes(300)
         self.v1 = make_apk(j("v1.apk"), [("classes.dex", rnd.randbytes(900_000)), ("lib/a.so", lib),
@@ -420,10 +450,16 @@ class Flows(Base):
         self.assertNotIn("elapsed", self.log)
         self.assertIn("adb install finished in 0:0", self.log)
 
-    def test_no_adb_downloads_full_and_keeps_apk(self):
-        self.assertEqual(self.go(env={"FAKE_DEVICES": ""}), 1, self.log)
+    def test_no_adb_downloads_full_when_not_installing(self):
+        self.ok("--no-install", env={"FAKE_DEVICES": ""})
         self.assertEqual(self.read(self.final), self.v2)
         self.assertIn("installed state unknown", self.log)
+
+    def test_adb_lost_before_the_install_keeps_the_apk(self):
+        self.assertEqual(self.go(env={"FAKE_DEVICES": "emulator-5554;", "FAKE_PORT": "5555"}), 1, self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+        self.assertIn("USB debugging looks off", self.log)
+        self.assertIn(f"APK kept at {self.final}", self.log)
 
     def test_device_choice(self):
         self.ok(env={"FAKE_DEVICES": "192.168.1.9:5555,emulator-5554"})
@@ -431,8 +467,12 @@ class Flows(Base):
         self.assertEqual(self.go("--serial", "192.168.1.9:5555", "--dry-run",
                                  env={"FAKE_DEVICES": "192.168.1.9:5555,abc"}), 0)
         self.assertIn("adb -s 192.168.1.9:5555 install", self.log)
-        self.ok("--dry-run", env={"FAKE_DEVICES": "192.168.1.9:5555,abc"})
+        self.assertEqual(self.go("--dry-run", env={"FAKE_DEVICES": "192.168.1.9:5555,abc"}), 2)
         self.assertIn("several adb devices", self.log)
+        self.assertEqual(self.go("--serial", "gone", "--dry-run"), 2)
+        self.assertIn("adb device gone is not connected (online: emulator-5554)", self.log)
+        self.ok("--serial", "localhost:5555", "--dry-run")          # another name of the same device
+        self.assertIn("adb device: emulator-5554", self.log)
 
     def test_prune_offers_older_only_and_asks(self):
         self.hub.add("v1", self.v1, published="2025-01-01T00:00:00Z")
@@ -447,6 +487,116 @@ class Flows(Base):
         self.assertTrue(os.path.exists(self.final))
         self.ok("v2", answers="y\n")
         self.assertIn("no older cached APKs", self.log)
+
+
+class Preflight(Base):
+    """No adb device: the cause, the guided way back, and stopping before any network use."""
+    OFF = {"FAKE_PORT": "5555", "FAKE_ADBD": "stopped", "FAKE_DEVICES": "",
+           "FAKE_ANSWER": "failed to connect to 'localhost:5555': Connection refused"}
+    BACK = {**OFF, "FAKE_DEVICES": ";;;;localhost:5555"}
+
+    def side(self, name):
+        path = f"{self.installlog}.{name}"
+        return self.read(path).decode().splitlines() if os.path.exists(path) else []
+
+    def stops(self, *args, says=(), asks=False, **kw):
+        self.assertEqual(self.go(*args, **kw), 2, self.log)
+        self.assertEqual(self.hub.api_hits, 0)
+        self.assertFalse(os.path.exists(self.final))
+        self.assertEqual("[y/N]" in self.log, asks, self.log)
+        for text in says:
+            self.assertIn(text, self.log)
+
+    def test_debugging_off_guides_waits_and_goes_on(self):
+        for verb in ("upgrade", "install"):
+            with self.subTest(verb):
+                for name in ("install.log", "install.log.turns", "install.log.am"):
+                    if os.path.exists(os.path.join(self.tmp, name)):
+                        os.remove(os.path.join(self.tmp, name))
+                self.ok(verb=verb, env=self.BACK)
+                self.assertIn("adb answered: failed to connect to 'localhost:5555': Connection refused", self.log)
+                self.assertIn("USB debugging looks off", self.log)
+                self.assertIn("waiting for adb... ", self.log)
+                self.assertIn("adb is back; device: localhost:5555", self.log)
+                self.assertEqual(self.side("am"),
+                                 ["termux start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS"])
+                self.assertTrue(self.installs()[0].startswith("localhost:5555 "))
+
+    def test_declined_or_no_answer_stops_with_an_error(self):
+        for verb in ("upgrade", "install"):
+            for answers in ("n\n", ""):
+                self.stops(verb=verb, answers=answers, env=self.OFF, asks=True,
+                           says=["USB debugging looks off", "Nothing was downloaded or changed"])
+        self.assertEqual(self.side("am"), [])
+
+    def test_wait_runs_out(self):
+        with mock.patch.object(ad, "ADB_WAIT", 0.3):
+            self.stops(verb="upgrade", env=self.OFF, asks=True, says=["waiting for adb", "ERROR: USB debugging looks off"])
+
+    def test_settings_screen_falls_back_to_androids_am_then_to_words(self):
+        self.ok("--dry-run", env={**self.BACK, "FAKE_AM_FAIL": "termux"})
+        self.assertEqual([l.split()[0] for l in self.side("am")], ["termux", "system"])
+        self.assertNotIn("open it by hand", self.log)
+        os.remove(self.installlog + ".turns")
+        self.ok("--dry-run", env={**self.BACK, "FAKE_AM_FAIL": "termux system"})
+        self.assertIn("open it by hand", self.log)
+
+    def test_rebooted_says_what_the_second_device_runs(self):
+        self.stops(verb="upgrade", env={**self.OFF, "FAKE_PORT": ""}, says=["`adb tcpip 5555`", "after every reboot"])
+
+    def test_unauthorized_waits_for_the_prompt_without_reconnecting(self):
+        self.ok("--dry-run", env={**self.OFF, "FAKE_DEVICES": "localhost:5555=unauthorized;" * 3 + "localhost:5555"})
+        self.assertIn('accept "Allow USB debugging?"', self.log)
+        self.assertIn("adb is back", self.log)
+        self.assertEqual(self.side("calls"), [])
+
+    def test_offline_is_reset_once(self):
+        reset = ["disconnect localhost:5555", "reconnect offline", "connect localhost:5555"]
+        self.ok("--dry-run", env={**self.OFF, "FAKE_DEVICES": "localhost:5555=offline;localhost:5555"})
+        self.assertEqual(self.side("calls"), reset)
+        self.hub.api_hits = 0
+        self.stops(env={**self.OFF, "FAKE_DEVICES": "localhost:5555=offline"}, says=["stays offline"])
+        self.assertEqual(self.side("calls"), reset * 2)
+
+    def test_causes_that_need_no_android(self):
+        self.stops(env={"FAKE_DEVICES": "", "FAKE_ANSWER": "refused"}, says=["no online adb device (adb connect: refused)"])
+        self.stops(env={**self.OFF, "FAKE_PORT": "4444"}, says=["adb listens on port 4444"])
+
+    def test_unknown_app_is_reported_before_asking_for_adb(self):
+        for verb in ("upgrade", "install"):
+            self.stops(verb=verb, apps=("typo",), env=self.OFF, says=["no config"])
+
+    def test_anchor_needs_the_device(self):
+        with open(os.path.join(self.apps, "fx.toml"), "w") as f:
+            f.write('patches = "o/p"\npackage = "com.example.app"\n')
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.dict(os.environ, {**self.env, **self.OFF}), \
+                mock.patch.object(sys, "stdin", io.StringIO("")):
+            self.assertEqual(apd.main(["anchor", "fx", "https://x/y", "--apps", self.apps, "--dir", self.cache]), 2)
+        self.assertIn("USB debugging looks off", err.getvalue())
+
+    def test_check_and_list_only_name_the_cause(self):
+        for env, text in ((self.OFF, "USB debugging looks off"), ({**self.OFF, "FAKE_PORT": ""}, "after every reboot")):
+            self.assertEqual(self.check("ex", env=env), 0, self.log)
+            self.assertIn("installed state unknown: ", self.log)
+            self.assertIn(text, self.log)
+            self.ok(verb="list", env=env, answers="")
+            self.assertIn(text, self.log)
+            self.assertNotIn("[y/N]", self.log)
+        self.assertEqual(self.side("am"), [])
+
+    def test_countdown_on_a_terminal_redraws_one_line(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        env = {**self.env, **self.OFF, "FAKE_DEVICES": ";;localhost:5555"}
+        err = Tty()
+        with mock.patch.dict(os.environ, env), mock.patch.object(ad.time, "sleep", lambda s: None), \
+                contextlib.redirect_stderr(err):
+            try:
+                ad.Adb()
+            except ad.NoDevice as e:
+                self.assertEqual((e.cause, e.adb.wait().serial), ("debugging", "localhost:5555"))
+        self.assertRegex(err.getvalue(), r"\r\x1b\[K  waiting for adb\.\.\. (2:00|1:59) left; Ctrl-C stops\r\x1b\[K")
 
 
 class Releases(Base):

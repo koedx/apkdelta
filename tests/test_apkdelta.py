@@ -523,9 +523,9 @@ class Preflight(Base):
                 self.assertIn("adb is back; device: localhost:5555", self.log)
                 self.assertEqual(self.side("am"),
                                  ["termux start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS "
-                                  "--es :settings:fragment_args_key enable_adb"])
+                                  "--activity-no-history"])
                 guidance, rest = self.log.split("Open Developer options now?")
-                self.assertIn('Turn "USB debugging" on and confirm', guidance)
+                self.assertIn('Scroll to the "Debugging" section, turn "USB debugging" on and confirm', guidance)
                 self.assertIn("waits up to 2 minutes", guidance)
                 self.assertTrue(self.installs()[0].startswith("localhost:5555 "))
 
@@ -553,7 +553,7 @@ class Preflight(Base):
 
     def test_adbd_running_but_silent_asks_for_off_and_on(self):
         self.stops(env={**self.OFF, "FAKE_ADBD": "running"}, answers="n\n", asks=True,
-                   says=['Turn "USB debugging" off and on and confirm'])
+                   says=['turn "USB debugging" off and on and confirm'])
 
     def test_wait_runs_out(self):
         with mock.patch.object(ad, "ADB_WAIT", 0.3):

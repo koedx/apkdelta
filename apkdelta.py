@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.12.1"
+APP_VERSION = "0.12.2"
 REVISION_DATE = "2026-12-24 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -583,11 +583,10 @@ def system_env():
 
 
 def open_developer_options():
-    """Open Developer options, scrolled to the USB debugging switch where the settings app takes the hint
-    (UNVERIFIED on the tablet; without it, the top of the list shows). Termux's `am` first: it starts screens as
-    Termux, while Android's own acts as the shell user, which Termux is not."""
-    args = ["start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
-            "--es", ":settings:fragment_args_key", "enable_adb"]
+    """Open Developer options, which closes itself when the user leaves it (no history), so that no
+    Settings screen stays behind. Termux's `am` first: it starts screens as Termux, while Android's own
+    acts as the shell user, which Termux is not."""
+    args = ["start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS", "--activity-no-history"]
     own = os.path.join(SYSTEM_BIN, "am")
     termux = shutil.which("am")
     for exe, env in ([(termux, None)] if termux and termux != own else []) + [(own, system_env())]:
@@ -629,7 +628,8 @@ def guide_to_switch(e):
     termux = termux_package()
     switch = "on" if e.cause == "debugging" else "off and on"
     warn(str(e))
-    log(f"\n  Next: Developer options opens. Turn \"USB debugging\" {switch} and confirm.")
+    log(f"\n  Next: Developer options opens. Scroll to the \"Debugging\" section, turn \"USB debugging\" "
+        f"{switch} and confirm.")
     log(f"  apd waits up to {ADB_WAIT / 60:.0f} minutes for adb, "
         + ("brings you back to Termux and" if termux else "then") + " continues this run"
         + ("." if termux else "; come back here when the switch is set."))

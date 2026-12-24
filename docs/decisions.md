@@ -200,3 +200,9 @@ Supersedes: `install` without a device downloading the full APK and failing at t
 What: apd 0.12.1. The guidance (what opens, what to switch, how long apd waits) is printed before the `[y/N]`. Developer options is asked to open at the USB debugging switch. Once adb is back, apd brings Termux to the front with `adb shell am start`.
 Why: On the tablet the settings screen covered the guidance before it could be read (test 17). Returning by itself leaves the user only the switch to flip. Approved by the user (lgtm, 2026-12-24).
 Supersedes: guidance printed after the question.
+
+## 2026-12-24T10:06Z — Developer options closes itself; no scroll hint
+What: apd 0.12.2. Developer options is opened with `--activity-no-history`, so Android closes that screen, and only that one, when Termux comes back. The scroll hint is gone; the guidance names the "Debugging" section.
+Why: On the tablet (test 18) the screen stayed behind and the hint did nothing: Settings reads it only from a nested bundle, which `am` can't build. Approved by the user (lgtm, 2026-12-24). Closing Settings by force-stop would also close screens the user had open.
+Trade-off: leaving the screen before flipping the switch closes it too.
+Supersedes: opening at the USB debugging switch (0.12.1).

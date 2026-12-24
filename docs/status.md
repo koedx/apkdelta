@@ -1,11 +1,12 @@
-# Status — 2026-12-24T07:51Z
+# Status — 2026-12-24T08:12Z
 
 ## UNVERIFIED claims
-- apd 0.12.0's adb preflight on the tablet (test 10; local tests and the real adb client in the workspace only): with USB debugging off, `service.adb.tcp.port` stays 5555 and `init.svc.adbd` is not `running`; Termux's `am` (or `/system/bin/am`) opens Developer options; Termux keeps polling while Settings is in front; after a reboot the port property is empty; a connection waiting for authorization goes on once it is accepted. Seen on the tablet with debugging on (2026-12-24T07:42Z): Termux reads both properties (`5555`, `running`), and `settings get global adb_enabled` is refused.
+- apd 0.12.1 on the tablet (test 10; local tests only): Developer options opening at the USB debugging switch (the `:settings:fragment_args_key` hint), and Termux coming back to the front through `adb shell am start`.
+- Adb preflight cases not yet met on the tablet: declined, rebooted (port property empty), unauthorized, offline.
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
-- apd 0.10.0 on the tablet: the SoftFog prepare broadcast was sent to amvc (exit 0, test 14) but the app was not running, so its "ready" answer and a SoftFog app resuming a paused download after the install (e.g. tbdm 0.7.32 or later with SoftFog Core 0.9.0) are still unseen.
+- A SoftFog app resuming a paused download after an apd install (its "ready" answer was seen from tbdm 0.7.34, test 17, with no download running).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against the staged patches (now releases of koedx/apkdelta; nothing staged yet); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
@@ -24,6 +25,7 @@
 ## Verified on the tablet
 | Test | Result | Time |
 |---|---|---|
+| 17 `apd upgrade tbdm` with USB debugging off (0.12.0, run 219 → run 220): cause named (port 5555 set, adbd not running, adb answered "Connection refused"), Termux's `am` opened Developer options, the wait saw emulator-5554 come back and the same run went on; release patch of 0.1 MB for 5.4 MB, rebuilt in 0.5 s, SHA-256 OK, prepare broadcast answered "ready", `adb install -r` 0:03. The guidance printed after the question was covered by the settings screen, which led to 0.12.1 | pass | 2026-12-24T07:59Z |
 | 16 `apd upgrade filen --open` (0.11.0, run 8 → run 9 by release patch): free-space preflight, patch matched by the installed SHA-256 and chosen, 15.2 MB at about 0.11 MB/s, base.apk read directly, rebuilt in 21.6 s (7.0 MB/s), SHA-256 OK, `adb install -r` 0:41, versionName 4.0.21, armeabi-v7a, opened by `--open`, process alive 20 s later; cleanup prompt removed runs 6 and 8 (308.7 MB) | pass | 2026-12-23T11:14Z |
 | 14 `apd upgrade amvc` (0.10.0, 2026-12-21T08:00Z, amvc dev-9113a95-run44 to dev-e9c3338-run49): free-space preflight, delta of 3.1 MB in 5 requests (9.8 MB full, 69% saved) with the dd seed reader copying 6.8 MB from the installed APK, assembly 0.19 to 0.81 MB/s, verify OK, prepare broadcast sent (exit 0), `adb install -r` Success in 0:04, versionName 0.0.11, cleanup prompt removed the old run's files; reopen skipped because the app was not running (reopen itself unverified) | pass | 2026-12-21T08:00Z |
 | 13 apd 0.10.0 on `main` (tablet checkout switched from `patches`): `apd --version` prints 0.10.0; `apd check amvc filen tbdm` gives the same results as test 12, exit 100 (updates available); fish Tab completion works as reported by the user | pass | 2026-12-21T07:10Z |
@@ -81,6 +83,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - Termux (arm, checked 2026-12-08 UTC): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-24 UTC
+- apd 0.12.1: 166 local tests pass (10 skipped).
 - apd 0.12.0 adb preflight: 163 local tests pass (10 skipped: fish and two tools missing), 12 of them on the preflight (every cause, wait and continue, declined, timeout, no network use before it). Run with the real adb 34.0.4 client and stand-ins for `getprop` and `am`: adb's answer shown, countdown redrawn on one line, exit code 2.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-08 UTC
@@ -116,7 +119,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
 9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
-10. Adb preflight (0.12.0): turn USB debugging off, then `apd check tbdm` (names the cause, asks nothing) and `apd upgrade tbdm`: answer `y`, turn USB debugging on in the screen that opens, return to Termux; the run goes on. Repeat and answer `n`: it stops with exit code 2.
+10. Adb preflight (0.12.1): turn USB debugging off, then `apd upgrade tbdm` and answer `y`: the screen opens at the USB debugging switch, and once it is on, Termux comes back by itself and the run goes on. Answering `n` stops with exit code 2; `apd check tbdm` only names the cause.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.

@@ -58,6 +58,9 @@ if verb == "shell":
         if env.get("FAKE_RUNNING"): print("4242")
     elif cmd.startswith("monkey"):
         with open(env["FAKE_LOG"], "a") as f: f.write("open " + cmd.split()[2] + "\n")
+    elif cmd.startswith("am start"):
+        with open(env["FAKE_LOG"] + ".front", "a") as f: f.write(cmd + "\n")
+        print(env.get("FAKE_FRONT", "Starting: Intent { }"))
     elif cmd.startswith("am broadcast"):
         action = cmd.split()[-1]
         with open(env["FAKE_LOG"], "a") as f: f.write("broadcast " + action + "\n")
@@ -519,7 +522,11 @@ class Preflight(Base):
                 self.assertIn("waiting for adb... ", self.log)
                 self.assertIn("adb is back; device: localhost:5555", self.log)
                 self.assertEqual(self.side("am"),
-                                 ["termux start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS"])
+                                 ["termux start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS "
+                                  "--es :settings:fragment_args_key enable_adb"])
+                guidance, rest = self.log.split("Open Developer options now?")
+                self.assertIn('Turn "USB debugging" on and confirm', guidance)
+                self.assertIn("waits up to 2 minutes", guidance)
                 self.assertTrue(self.installs()[0].startswith("localhost:5555 "))
 
     def test_declined_or_no_answer_stops_with_an_error(self):
@@ -528,6 +535,25 @@ class Preflight(Base):
                 self.stops(verb=verb, answers=answers, env=self.OFF, asks=True,
                            says=["USB debugging looks off", "Nothing was downloaded or changed"])
         self.assertEqual(self.side("am"), [])
+
+    def test_termux_comes_back_to_the_front(self):
+        env = {**self.BACK, "PREFIX": "/data/data/com.termux/files/usr"}
+        for front, warned in (("Starting: Intent { }", False), ("Error: Activity class does not exist.", True)):
+            if os.path.exists(self.installlog + ".turns"):
+                os.remove(self.installlog + ".turns")
+            self.ok("--dry-run", env={**env, "FAKE_FRONT": front})
+            self.assertIn("brings you back to Termux", self.log)
+            self.assertEqual("couldn't bring Termux to the front" in self.log, warned)
+        self.assertEqual(self.side("front"), ["am start -n com.termux/com.termux.app.TermuxActivity 2>&1"] * 2)
+
+    def test_outside_termux_says_to_come_back(self):
+        self.ok("--dry-run", env={**self.BACK, "PREFIX": "/usr"})
+        self.assertIn("come back here when the switch is set", self.log)
+        self.assertEqual(self.side("front"), [])
+
+    def test_adbd_running_but_silent_asks_for_off_and_on(self):
+        self.stops(env={**self.OFF, "FAKE_ADBD": "running"}, answers="n\n", asks=True,
+                   says=['Turn "USB debugging" off and on and confirm'])
 
     def test_wait_runs_out(self):
         with mock.patch.object(ad, "ADB_WAIT", 0.3):

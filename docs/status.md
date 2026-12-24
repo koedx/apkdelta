@@ -1,4 +1,4 @@
-# Status — 2026-12-23T12:22Z
+# Status — 2026-12-24T05:55Z
 
 ## UNVERIFIED claims
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
@@ -124,6 +124,13 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 4. DONE: Firefox's staged patches live in koedx/apkdelta itself; no apkdelta-patches repo (decisions.md, 2026-12-23).
 5. Tablet: install zstd and age, make the age key, set the repo variable `PATCH_AGE_RECIPIENT`, then `apd anchor fenix-nightly URL` with the installed build's archive URL (2016200560 is 2026-12-06-21-27-59), which starts the workflow; then `apd upgrade fenix-nightly`.
 5a. DONE: Filen run 8 → run 9 by release patch (test 16).
-5b. Drafted 2026-12-23, waiting for the user's review: a `patches` job in amvc (count 4), tbdm (count 9) and InExact (count 4), i.e. from every older dev build each keeps.
+5b. DONE 2026-12-24: `patches` job live in amvc, tbdm and InExact; the first builds with it published patches from every older dev build kept (4, 9, 4). Next: try one with `apd upgrade` on the tablet. — Sonnet
 6. Staged patches (Firefox), per-entry mode of format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, reusing bspatch.py, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
+
+## Proposed 2026-12-24, waiting for the user
+apd 0.12.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
+- Today every network error is treated alike: `Remote.stream` retries 4 times (waits 2, 4, 6, 8 s), also for a permanent HTTP error such as 404 and while the tablet is offline; the release metadata request (`http_json`) is not retried at all. Resume, skip-if-verified and atomic rename already work.
+- Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
+- Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.
+- Local check without traffic: a UDP `connect()` to a public address sends nothing and fails at once without a route. UNVERIFIED on the tablet, where a VPN-style proxy (SocksDroid) can keep a route up while Bluetooth is down.

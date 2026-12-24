@@ -184,3 +184,8 @@ Supersedes: "the cheapest of patch, range delta and full download" in the entry 
 What: Patch recipients may be `age1pq1...` keys as well as X25519 `age1...` keys. fenix-nightly.yml installs age v1.3.2 from its GitHub release, checked against a pinned SHA-256, instead of Ubuntu's package.
 Why: `age-keygen` on the tablet made a post-quantum key, which the format check refused and Ubuntu's age 1.2.1 could not have encrypted to. Accepting it avoids making a new key and works with what current age creates.
 Supersedes: age from apt in the workflow.
+
+## 2026-12-24T05:55Z — Release patches in amvc, tbdm and InExact
+What: Each app's build workflow has a `patches` job after its publish step, calling release-patches.yml with `count` 4 (amvc, armeabi-v7a APK only), 9 (tbdm) and 4 (InExact): every older dev build the app keeps.
+Why: The user approved the drafted changes (lgtm, 2026-12-24). Patches are 0.03 to 1.0 MB where range deltas are 3 to 5 MB; making them takes about a minute per build.
+Supersedes: the count of 5 in the entry on release patches of 2026-12-23.

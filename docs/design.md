@@ -112,7 +112,7 @@ A release may carry patches from older builds of the same app: `<asset stem>.fro
 - Failure: a patch that does not apply, or an unreadable source, is recorded (Delta failure memory) and the same run plans and takes a range delta or full download. A network failure stops the run and keeps the partial patch.
 - Space: patch + new APK + 64 MB, plus the old APK when it has to be copied. Too little means the patch is not used.
 - Making them: the app's repo calls the reusable workflow `.github/workflows/release-patches.yml` (inputs `asset`, `from`, `to`, `count`) in its own job after the release is published, and on demand. `patchgen/release_patches.py` patches from the `count` (default 3) next older releases, or from the tags in `from`; it skips releases without a digest, with the same APK, or signed with another certificate, applies each patch with bspatch.py before uploading it, and leaves existing patches alone, unless the target APK was uploaded again after them (a re-run build). GitHub starts no `release` workflow for a release made with `GITHUB_TOKEN`, so the call has to be a job.
-- First user: koedx/filen-apk-armv7 (works on the tablet, 2026-12-23). The user's other apps are next, each from every older dev build it keeps.
+- First user: koedx/filen-apk-armv7 (works on the tablet, 2026-12-23). amvc (4), tbdm (9) and InExact (4) patch from every older dev build they keep.
 
 ## Signing certificate
 Read from the APK Signing Block (v2, v3, v3.1), else from the v1 META-INF signature file, fetched by range before any download. It is what the APK declares: apkdelta does not verify the signature (Android does at install). After a first-install download the certificate is read again from the verified file and must match the one shown.

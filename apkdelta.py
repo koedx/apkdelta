@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.12.0"
+APP_VERSION = "0.12.1"
 REVISION_DATE = "2026-12-24 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -114,7 +114,7 @@ class SeedFail(Fail):
 
 
 class NoDevice(SeedFail):
-    """No usable adb device. cause: debugging, rebooted, unauthorized, offline or unknown; adb is the
+    """No usable adb device. cause: debugging, unresponsive, rebooted, unauthorized, offline or unknown; adb is the
     client that looked, which can wait for the device to come back."""
 
     def __init__(self, msg, cause, adb):
@@ -493,7 +493,7 @@ class Adb:
         elif port != "5555":
             cause, msg = "unknown", f"adb listens on port {clean(port)}, not 5555: run `adb tcpip 5555`, then rerun"
         elif adbd == "running":
-            cause, msg = "debugging", ("port 5555 is set and adbd runs, but it does not answer: turn USB debugging "
+            cause, msg = "unresponsive", ("port 5555 is set and adbd runs, but it does not answer: turn USB debugging "
                                        "off and on in Developer options")
         else:
             cause, msg = "debugging", ("USB debugging looks off (port 5555 is still set, adbd is not running): turn "
@@ -583,9 +583,11 @@ def system_env():
 
 
 def open_developer_options():
-    """Open the settings screen with the USB debugging switch. Termux's `am` first: it starts screens as
+    """Open Developer options, scrolled to the USB debugging switch where the settings app takes the hint
+    (UNVERIFIED on the tablet; without it, the top of the list shows). Termux's `am` first: it starts screens as
     Termux, while Android's own acts as the shell user, which Termux is not."""
-    args = ["start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"]
+    args = ["start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
+            "--es", ":settings:fragment_args_key", "enable_adb"]
     own = os.path.join(SYSTEM_BIN, "am")
     termux = shutil.which("am")
     for exe, env in ([(termux, None)] if termux and termux != own else []) + [(own, system_env())]:
@@ -603,6 +605,44 @@ def open_developer_options():
     return False
 
 
+def termux_package():
+    """Termux's package name when apd runs inside it, else None."""
+    m = re.match(r"/data/(?:data|user/\d+)/([\w.]+)/files/usr$", os.environ.get("PREFIX", ""))
+    return m.group(1) if m else None
+
+
+def back_to_termux(adb, pkg):
+    """Bring Termux to the front again: the settings screen covers it, and an app in the background may
+    not come forward by itself, but adb may bring it."""
+    try:
+        out = adb.text(f"am start -n {pkg}/com.termux.app.TermuxActivity 2>&1")
+        if not re.search(r"Error|Exception|Denial", out):
+            return
+        warn(f"couldn't bring Termux to the front: {clean(out)[:300]}")
+    except SeedFail as e:
+        warn(f"couldn't bring Termux to the front: {e}")
+
+
+def guide_to_switch(e):
+    """Say what comes next, ask, open Developer options, wait for adb and return to Termux. All guidance
+    comes before the question, because the settings screen covers whatever is printed after it."""
+    termux = termux_package()
+    switch = "on" if e.cause == "debugging" else "off and on"
+    warn(str(e))
+    log(f"\n  Next: Developer options opens. Turn \"USB debugging\" {switch} and confirm.")
+    log(f"  apd waits up to {ADB_WAIT / 60:.0f} minutes for adb, "
+        + ("brings you back to Termux and" if termux else "then") + " continues this run"
+        + ("." if termux else "; come back here when the switch is set."))
+    if not confirm("Open Developer options now?"):
+        raise e
+    if not open_developer_options():
+        warn("open it by hand: Settings, System, Developer options, USB debugging")
+    adb = e.adb.wait()
+    if termux and adb.serial in LOOPBACK:
+        back_to_termux(adb, termux)
+    return adb
+
+
 def need_adb(serial):
     """The adb device for a command that can't work without one, checked before any network use. When the
     user can bring adb back on the spot, guide them there and wait; otherwise stop, exit code 2."""
@@ -610,19 +650,12 @@ def need_adb(serial):
         try:
             return Adb(serial)
         except NoDevice as e:
-            if e.cause == "debugging":
+            if e.cause in ("debugging", "unresponsive"):
+                return guide_to_switch(e)
+            if e.cause == "unauthorized":
                 warn(str(e))
-                if not confirm("Open Developer options now and wait for adb?"):
-                    raise
-                if open_developer_options():
-                    log("  switch USB debugging on there, then come back here; this run goes on by itself")
-                else:
-                    warn("open it by hand: Settings, System, Developer options, USB debugging")
-            elif e.cause == "unauthorized":
-                warn(str(e))
-            else:
-                raise
-            return e.adb.wait()
+                return e.adb.wait()
+            raise
     except SeedFail as e:
         raise Fail(f"{e}. Nothing was downloaded or changed", 2)
 

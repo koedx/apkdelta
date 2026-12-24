@@ -195,3 +195,8 @@ What: apd 0.12.0. `upgrade`, `install` and `anchor` make sure of an adb device b
 Why: `apd upgrade tbdm` with USB debugging switched off still queried GitHub and ended with "nothing to do" and exit 0, although one switch brings adb back (port 5555 stays set). The user approved "guide and wait" (2026-12-24).
 Not done: turning USB debugging on by itself. It needs WRITE_SECURE_SETTINGS for Termux, a lasting permission for every Termux process, and would undo a switch the user may have turned off on purpose.
 Supersedes: `install` without a device downloading the full APK and failing at the install step; several devices online being a warning for `upgrade` and `install`.
+
+## 2026-12-24T08:12Z — Adb preflight: guidance before the question, back to Termux
+What: apd 0.12.1. The guidance (what opens, what to switch, how long apd waits) is printed before the `[y/N]`. Developer options is asked to open at the USB debugging switch. Once adb is back, apd brings Termux to the front with `adb shell am start`.
+Why: On the tablet the settings screen covered the guidance before it could be read (test 17). Returning by itself leaves the user only the switch to flip. Approved by the user (lgtm, 2026-12-24).
+Supersedes: guidance printed after the question.

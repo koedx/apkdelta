@@ -391,13 +391,29 @@ def patch_app(a, name, cfg, adb, rates, mode):
 
 # ---------------------------------------------------------------- batch
 
-def find_adb(a):
+def find_adb(a, need=False):
+    """The adb device. need: the verb can't work without one, so guide the user or stop; otherwise go on
+    without it (None) and say why."""
     banner("Device")
+    if need:
+        return ad.need_adb(a.serial)
     try:
         return ad.Adb(a.serial)
     except SeedFail as e:
         warn(f"installed state unknown: {e}")
         return None
+
+
+def plannable(a, names, kinds=("release", "patch")):
+    """Whether any of these apps has a usable config of these kinds: a mistyped name is reported as such,
+    without asking for an adb device first."""
+    for name in names:
+        try:
+            if ad.load_config(a.apps, name)["kind"] in kinds:
+                return True
+        except Fail:
+            pass                                        # survey reports it
+    return False
 
 
 def survey(a, names, adb, rates, ctxs, mode, tag=None):
@@ -599,7 +615,7 @@ def cmd_upgrade(a, rates, ctxs):
     if not names:
         log(f"no configured apps in {a.apps}")
         return 2
-    rows, jobs = survey(a, names, find_adb(a), rates, ctxs, "upgrade")
+    rows, jobs = survey(a, names, find_adb(a, plannable(a, names)), rates, ctxs, "upgrade")
     summary(rows)
     if not a.names:
         return do_jobs(a, jobs, rows)
@@ -621,7 +637,8 @@ def cmd_install(a, rates, ctxs):
         return install_patch_file(a, rates)
     if a.seed_apk or a.no_anchor:
         raise Fail("--seed-apk and --no-anchor apply only to a local patch file", 2)
-    rows, jobs = survey(a, [a.app], find_adb(a), rates, ctxs, "install", a.tag)
+    need = not a.no_install and plannable(a, [a.app], ("release",))
+    rows, jobs = survey(a, [a.app], find_adb(a, need), rates, ctxs, "install", a.tag)
     if rows[0]["status"] == "error":
         return rows[0]["code"]
     return do_jobs(a, jobs, rows, jobs[0].question if jobs else "")
@@ -631,9 +648,7 @@ def cmd_anchor(a, rates, ctxs):
     cfg = ad.load_config(a.apps, a.app)
     if cfg["kind"] != "patch":
         raise Fail(f"{a.app} is not a patches app; only those have an anchor", 2)
-    adb = find_adb(a)
-    if not adb:
-        raise Fail("no adb device: the anchor is the installed build", 2)
+    adb = find_adb(a, need=True)            # the anchor is the installed build
     if not confirm(f"Set the {a.app} anchor on {cfg['patches']} to the installed build at {a.url}?"):
         log("  cancelled; nothing changed")
         return 0
@@ -651,7 +666,7 @@ def install_patch_file(a, rates):
             repo = cfg["patches"] if cfg["kind"] == "patch" else None
         except Fail:
             pass
-    adb = None if (a.no_install and a.seed_apk) else find_adb(a)
+    adb = None if (a.no_install and a.seed_apk) else find_adb(a, need=True)
     pl = ap.prepare(p, adb, a.seed_apk, a.dir, a.no_install)
     if pl is None:
         log("  nothing to do" + (f" (apd anchor {p.app} URL asserts it as the anchor)" if repo else ""))

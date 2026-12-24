@@ -38,6 +38,9 @@ by hand, then `apd anchor fenix-nightly URL`). A delta is used only when it is c
 Private repos (`private = true`) need a GitHub token: `gh auth login` once (`pkg install gh`),
 or `set -gx GH_TOKEN …` with a token that can read the repo.
 
+No adb device? `apd upgrade` and `apd install` say why. If USB debugging is just switched off, they offer to
+open Developer options and go on once it is back; after a reboot, a second device must run `adb tcpip 5555`.
+
 Behavior: [docs/design.md](docs/design.md). What is untested: [docs/status.md](docs/status.md).
 
 ## Test

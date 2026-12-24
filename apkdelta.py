@@ -15,8 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.11.1"
-REVISION_DATE = "2026-12-23 UTC"
+APP_VERSION = "0.12.0"
+REVISION_DATE = "2026-12-24 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -37,7 +37,10 @@ SEED_BS = 65536             # dd block size for seed reads; skip= seeks, so a re
 MARGIN = 64 * 1024 * 1024   # free-space margin on top of the bytes still to be written
 GIB = 1 << 30
 AGENT = f"apd/{APP_VERSION}"
-LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")
+LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")   # one device: the tablet itself
+ADB_WAIT = 120.0            # seconds to wait for the user to bring adb back
+ADB_POLL = 2.0              # seconds between looks at adb while waiting
+SYSTEM_BIN = "/system/bin"  # Android's own tools
 NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
 
 
@@ -108,6 +111,15 @@ class Fail(Exception):
 
 class SeedFail(Fail):
     """Problem with adb or the installed APK; recoverable by a full download."""
+
+
+class NoDevice(SeedFail):
+    """No usable adb device. cause: debugging, rebooted, unauthorized, offline or unknown; adb is the
+    client that looked, which can wait for the device to come back."""
+
+    def __init__(self, msg, cause, adb):
+        super().__init__(msg)
+        self.cause, self.adb = cause, adb
 
 
 class Progress:
@@ -410,31 +422,110 @@ class Adb:
         self.exe = shutil.which("adb")
         if not self.exe:
             raise SeedFail("adb not found in PATH (pkg install android-tools)")
-        self.serial = serial or os.environ.get("ANDROID_SERIAL") or self._pick()
+        self.want = serial or os.environ.get("ANDROID_SERIAL")
+        self.states, self.answer = {}, ""       # last `adb devices` and last answer of `adb connect`
+        self.serial = self._find(log)
+        if not self.serial:
+            raise self._no_device()
         log(f"  adb device: {self.serial}")
 
     def _run(self, args):
         return subprocess.run([self.exe, *args], stdin=subprocess.DEVNULL, capture_output=True)
 
-    def _devices(self):
+    def _look(self):
+        """Read every device's state (device, unauthorized, offline, ...); return the one to use, or None."""
         out = self._run(["devices"]).stdout.decode(errors="replace")
-        return [p[0] for p in (line.split() for line in out.splitlines()) if len(p) >= 2 and p[1] == "device"]
-
-    def _pick(self):
-        devs = self._devices()
-        if not devs:
-            log("  no online adb device; trying: adb connect localhost:5555")
-            self._run(["connect", "localhost:5555"])
-            devs = self._devices()
-        log(f"  adb devices online: {devs}")
-        if not devs:
-            raise SeedFail("no online adb device (try: adb connect localhost:5555)")
+        rows = [line.split() for line in out.splitlines() if not line.startswith(("*", "List of"))]
+        self.states = {r[0]: r[1] for r in rows if len(r) >= 2}
+        devs = [name for name, state in self.states.items() if state == "device"]
+        if self.want in devs:
+            return self.want
+        if self.want and self.want not in LOOPBACK:
+            raise SeedFail(f"adb device {self.want} is {self.states.get(self.want, 'not connected')}"
+                           f" (online: {', '.join(devs) or 'none'})")
         for name in LOOPBACK:
             if name in devs:
                 return name
+        if self.want or not devs:
+            return None
         if len(devs) == 1:
             return devs[0]
         raise SeedFail(f"several adb devices online {devs}; pass --serial or set ANDROID_SERIAL")
+
+    def _loopback_state(self):
+        return next((self.states[name] for name in LOOPBACK if name in self.states), None)
+
+    def _find(self, say):
+        """The serial to use. Without one online, reset a stuck connection and connect to the loopback
+        port once. An unauthorized connection is left alone: its question is on the screen."""
+        serial = self._look()
+        if serial or self._loopback_state() in ("unauthorized", "authorizing"):
+            return serial
+        if self._loopback_state() == "offline":
+            say("  adb device is offline; trying: adb disconnect localhost:5555; adb reconnect offline")
+            self._run(["disconnect", "localhost:5555"])
+            self._run(["reconnect", "offline"])
+        say("  no online adb device; trying: adb connect localhost:5555")
+        p = self._run(["connect", "localhost:5555"])
+        lines = (p.stdout + b"\n" + p.stderr).decode(errors="replace").splitlines()
+        self.answer = clean(" ".join(l.strip() for l in lines if l.strip() and not l.startswith("*")))
+        say(f"  adb answered: {self.answer or 'nothing'}")
+        return self._look()
+
+    def _no_device(self):
+        """Why there is no device, as a NoDevice whose message says what to do."""
+        state = self._loopback_state()
+        port, adbd = getprop("service.adb.tcp.port"), getprop("init.svc.adbd")
+        if port is None and state is None:      # not on Android: look at whatever is attached
+            state = next(iter(self.states.values()), None)
+        if state in ("unauthorized", "authorizing"):
+            cause, msg = "unauthorized", ("adb is connected but not authorized: accept \"Allow USB debugging?\" on "
+                                          "the device's screen")
+        elif state == "offline":
+            cause, msg = "offline", ("the adb device stays offline after a reconnect: turn USB debugging off and on "
+                                     "in Developer options, then rerun")
+        elif port is None:
+            cause, msg = "unknown", (f"no online adb device (adb connect: {self.answer or 'no answer'}); connect one, "
+                                     "or turn on USB debugging")
+        elif port in ("", "0", "-1"):
+            cause, msg = "rebooted", ("adb's network port is not set, which is so after every reboot: connect a "
+                                      "second device by USB, run `adb tcpip 5555` there, then rerun")
+        elif port != "5555":
+            cause, msg = "unknown", f"adb listens on port {clean(port)}, not 5555: run `adb tcpip 5555`, then rerun"
+        elif adbd == "running":
+            cause, msg = "debugging", ("port 5555 is set and adbd runs, but it does not answer: turn USB debugging "
+                                       "off and on in Developer options")
+        else:
+            cause, msg = "debugging", ("USB debugging looks off (port 5555 is still set, adbd is not running): turn "
+                                       "it on in Developer options")
+        return NoDevice(msg, cause, self)
+
+    def wait(self):
+        """Wait up to ADB_WAIT seconds for the device, with a visible countdown. Returns self once it is
+        online; raises NoDevice with the cause as it is then."""
+        tty = sys.stderr.isatty()
+        end, shown = time.monotonic() + ADB_WAIT, None
+        try:
+            while (left := end - time.monotonic()) > 0:
+                ask = self._loopback_state() in ("unauthorized", "authorizing")
+                text = (f"  waiting for adb... {clock(left)} left"
+                        + (" (accept \"Allow USB debugging?\" on the screen)" if ask else "") + "; Ctrl-C stops")
+                if tty:
+                    print(f"\r\033[K{text}", end="", file=sys.stderr, flush=True)
+                elif shown is None or shown - left >= QUIET_EVERY:
+                    shown = left
+                    log(text)
+                time.sleep(min(ADB_POLL, left))
+                self.serial = self._find(lambda _: None)
+                if self.serial:
+                    break
+        finally:
+            if tty:
+                print("\r\033[K", end="", file=sys.stderr, flush=True)
+        if not self.serial:
+            raise self._no_device()
+        log(f"  adb is back; device: {self.serial}")
+        return self
 
     def base(self):
         return [self.exe, "-s", self.serial]
@@ -474,6 +565,66 @@ class Adb:
             return None
         m = re.match(r"([0-9a-f]{64})\s", out + " ")
         return m.group(1) if m else None
+
+
+def getprop(name):
+    """An Android system property ("" when unset), or None when it can't be read (e.g. not on Android)."""
+    try:
+        p = subprocess.run([os.path.join(SYSTEM_BIN, "getprop"), name], stdin=subprocess.DEVNULL,
+                           capture_output=True, env=system_env())
+    except OSError:
+        return None
+    return p.stdout.decode(errors="replace").strip() if p.returncode == 0 else None
+
+
+def system_env():
+    """The environment without Termux's library overrides, which Android's own tools must not load."""
+    return {k: v for k, v in os.environ.items() if k not in ("LD_PRELOAD", "LD_LIBRARY_PATH")}
+
+
+def open_developer_options():
+    """Open the settings screen with the USB debugging switch. Termux's `am` first: it starts screens as
+    Termux, while Android's own acts as the shell user, which Termux is not."""
+    args = ["start", "-a", "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"]
+    own = os.path.join(SYSTEM_BIN, "am")
+    termux = shutil.which("am")
+    for exe, env in ([(termux, None)] if termux and termux != own else []) + [(own, system_env())]:
+        log(f"  running: {shlex.join([exe, *args])}")
+        try:
+            p = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=env)
+        except OSError as e:
+            warn(f"couldn't run it: {e}")
+            continue
+        out = clean(" ".join(p.stdout.decode(errors="replace").split()))
+        if p.returncode == 0 and not re.search(r"Error|Exception|Denial", out):
+            return True
+        warn(f"it failed (exit {p.returncode}): {out[:300] or 'no output'}")
+    return False
+
+
+def need_adb(serial):
+    """The adb device for a command that can't work without one, checked before any network use. When the
+    user can bring adb back on the spot, guide them there and wait; otherwise stop, exit code 2."""
+    try:
+        try:
+            return Adb(serial)
+        except NoDevice as e:
+            if e.cause == "debugging":
+                warn(str(e))
+                if not confirm("Open Developer options now and wait for adb?"):
+                    raise
+                if open_developer_options():
+                    log("  switch USB debugging on there, then come back here; this run goes on by itself")
+                else:
+                    warn("open it by hand: Settings, System, Developer options, USB debugging")
+            elif e.cause == "unauthorized":
+                warn(str(e))
+            else:
+                raise
+            return e.adb.wait()
+    except SeedFail as e:
+        raise Fail(f"{e}. Nothing was downloaded or changed", 2)
 
 
 class Seed:
@@ -1298,7 +1449,7 @@ def install(a, pkg, apk):
     try:
         adb = Adb(a.serial)
     except SeedFail as e:
-        raise Fail(f"{e}; APK kept at {apk}", 1)
+        raise Fail(f"{e}. APK kept at {apk}; a rerun installs it without downloading", 1)
     was_running = app_running(adb, pkg)
     prepared = prepare(adb, pkg, apk)
     cmd = adb.base() + ["install", "-r", apk]

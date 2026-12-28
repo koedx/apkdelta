@@ -1,4 +1,4 @@
-# Status — 2026-12-28T11:30Z
+# Status — 2026-12-28T22:48Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
@@ -16,7 +16,7 @@
 - The patch engine on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
-- Reopening after install (apd 0.9.0, ported from apkdelta 0.3.0): `pidof` and `monkey` over loopback adb on the tablet open the app again. Test: `apd upgrade tbdm` with TBxDM open.
+- Reopening after install without `monkey` (apd 0.12.3, local tests and Android 10 source only): `query-activities` and `am start` over loopback adb open the app again and leave auto-rotate as it was (test 11).
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
@@ -83,6 +83,9 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - Costs: bsdiff on libxul 85-148 s. Zucchini gen libxul 246-279 s, 1.97 GB RSS; apply 3.6 s, 323 MB RSS; DEX gen 42-68 s, ≤ 210 MB.
 - Termux (arm, checked 2026-12-08 UTC): no bsdiff, bspatch, Zucchini or HDiffPatch in the main, root, x11 or TUR repos; xdelta3 3.2.2, zstd 1.6.0, xz-utils 5.8.5, python 3.14 (lzma, bz2) and python-numpy 2.5.5 are there. bsdiff4 on PyPI ships no Android or armv7 wheel. A plain-Python applier adds bytes with big-int arithmetic: 117 MiB in 0.40 s here.
 
+## Verified in the workspace (Linux, not the tablet), 2026-12-28 UTC
+- apd 0.12.3: 169 local tests pass (15 skipped), 2 of them new, on reopening.
+
 ## Verified in the workspace (Linux, not the tablet), 2026-12-24 UTC
 - apd 0.12.1 and 0.12.2: 166 local tests pass (10 skipped).
 - apd 0.12.0 adb preflight: 163 local tests pass (10 skipped: fish and two tools missing), 12 of them on the preflight (every cause, wait and continue, declined, timeout, no network use before it). Run with the real adb 34.0.4 client and stand-ins for `getprop` and `am`: adb's answer shown, countdown redrawn on one line, exit code 2.
@@ -121,6 +124,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
 9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
 10. Adb preflight (0.12.2): turn USB debugging off, then `apd upgrade tbdm` and answer `y`: once the switch is on, Termux comes back by itself, no Developer options screen is left among the recent apps, and the run goes on. Answering `n` stops with exit code 2; `apd check tbdm` only names the cause.
+11. Reopening (0.12.3): with auto-rotate off, `apd install tbdm --open`; TBxDM opens and `adb shell settings get system accelerometer_rotation` still prints 0.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.

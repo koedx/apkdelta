@@ -15,8 +15,8 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.12.2"
-REVISION_DATE = "2026-12-24 UTC"
+APP_VERSION = "0.12.3"
+REVISION_DATE = "2026-12-28 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -1548,13 +1548,28 @@ def app_running(adb, pkg):
         return False
 
 
+def launcher_activity(listing, pkg):
+    """The first component of `pkg` in the output of `cmd package query-activities --components`, or None."""
+    return next((c for c in map(str.strip, listing.splitlines()) if c.startswith(f"{pkg}/")), None)
+
+
 def reopen(choice, adb, pkg, was_running):
     """Android stops an app while it replaces it and never reopens it; adb may start it again."""
     if not should_reopen(choice, was_running):
         log(f"\n  not reopening {pkg} ({'--no-open' if choice == 'never' else 'it was not running'})")
         return
     try:
-        adb.text(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true")
+        # Not `monkey`: on Android 10 it always ends by unfreezing the rotation, which turns auto-rotate on.
+        # A bare package name stands for its launcher activities.
+        activity = launcher_activity(adb.text(f"cmd package query-activities --components {shlex.quote(pkg)}"), pkg)
+        if not activity:
+            warn(f"installed, but {pkg} has no launcher activity to reopen")
+            return
+        out = adb.text("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+                       f" -n {shlex.quote(activity)} 2>&1")
+        if re.search(r"Error|Exception|Denial", out):
+            warn(f"installed, but reopening {pkg} failed: {clean(out)[:300]}")
+            return
         log(f"\n  reopened {pkg}")
     except SeedFail as e:
         warn(f"installed, but reopening {pkg} failed: {e}")

@@ -56,8 +56,11 @@ if verb == "shell":
         print(__import__("hashlib").sha256(open(apk, "rb").read()).hexdigest() + "  /data/app/x==/base.apk")
     elif cmd.startswith("pidof"):
         if env.get("FAKE_RUNNING"): print("4242")
-    elif cmd.startswith("monkey"):
-        with open(env["FAKE_LOG"], "a") as f: f.write("open " + cmd.split()[2] + "\n")
+    elif cmd.startswith("cmd package query-activities --components"):
+        print(env.get("FAKE_LAUNCHER", cmd.split()[-1] + "/.Main"))
+    elif cmd.startswith("am start -a android.intent.action.MAIN"):
+        with open(env["FAKE_LOG"], "a") as f: f.write("open " + cmd.split(" -n ")[1].split("/")[0].strip("'") + "\n")
+        print(env.get("FAKE_OPEN", "Starting: Intent { }"))
     elif cmd.startswith("am start"):
         with open(env["FAKE_LOG"] + ".front", "a") as f: f.write(cmd + "\n")
         print(env.get("FAKE_FRONT", "Starting: Intent { }"))
@@ -389,6 +392,20 @@ class Flows(Base):
         self.ok(env={"FAKE_RUNNING": "1"})
         self.assertEqual(self.opens(), [f"open {PKG}"])
         self.assertIn(f"reopened {PKG}", self.log)
+
+    def test_reopen_failures_are_warnings(self):
+        for env, said in (({"FAKE_LAUNCHER": "No activities found"}, "no launcher activity to reopen"),
+                          ({"FAKE_OPEN": "Error: Activity class does not exist."}, "reopening " + PKG + " failed")):
+            with self.subTest(env=env):
+                self.ok(env={"FAKE_RUNNING": "1", **env})
+                self.assertIn(said, self.log)
+                self.assertNotIn(f"reopened {PKG}", self.log)
+
+    def test_launcher_activity(self):
+        self.assertEqual(ad.launcher_activity("a.b/.Main\na.b/.Other\n", "a.b"), "a.b/.Main")
+        self.assertEqual(ad.launcher_activity("a.b.c/.Main\n  a.b/x.y.Main$Alias\n", "a.b"), "a.b/x.y.Main$Alias")
+        self.assertIsNone(ad.launcher_activity("android/com.android.internal.app.ResolverActivity\n", "a.b"))
+        self.assertIsNone(ad.launcher_activity("No activities found\n", "a.b"))
 
     def test_not_running_stays_closed(self):
         self.ok()

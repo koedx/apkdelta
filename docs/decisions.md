@@ -211,3 +211,10 @@ Supersedes: opening at the USB debugging switch (0.12.1).
 What: `tests/samples/` holds nine small release patches (two that must apply, seven that must be refused) with what must come of each. apd's tests run them, and so do SoftFog Core's (koedx/softfog, core 0.10.0), whose in-app updater now uses the same patch files; softfog's CI compares its copy with this folder. The unit tests also run in this repository's CI (`tests.yml`). A change to how apd downloads or rebuilds an APK says what Core does about it. apd itself is unchanged.
 Why: In-app updates of amvc still fetched the whole APK, while apd fetched 0.45 MB. The user sees apd as Core's counterpart on the command line and wants work on one to reach the other; approved ("lgtm", 2026-12-28).
 Supersedes: nothing.
+
+## 2026-12-28T22:48Z — An app is reopened with am start, not monkey
+What: apd 0.12.3. After an install, apd lists the app's launcher activities with `cmd package query-activities --components <pkg>` and opens the first with `am start`, using the launcher's action and category. No launcher activity, or an error from `am`, is a warning; before, a failure went unnoticed.
+Why: The user found auto-rotate switched on after updates (2026-12-28). On Android 10 `monkey` always ends with a rotation event that unfreezes the rotation, which stores auto-rotate as on (android10-release, `Monkey.java`, checked 2026-12-28 UTC). `resolve-activity` was not used: for an app with several launcher activities it can answer with Android's chooser.
+Not done: writing the setting back afterwards. It would hide the cause and change a setting that is not apd's.
+SoftFog Core: nothing to do; this is not about downloading or rebuilding.
+Supersedes: `monkey` in the entry on reopening after install.

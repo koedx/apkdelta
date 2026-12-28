@@ -1,0 +1,55 @@
+[
+ {
+  "patch": "good.apkpatch",
+  "note": "long and empty steps, moves in both directions",
+  "ok": true,
+  "target": {
+   "sha256": "0313a7cee7f44b1590816090625c0433f2e24b8ce36beb7c850154d3a0a5547a",
+   "size": 1430789
+  }
+ },
+ {
+  "patch": "whole.apkpatch",
+  "note": "nothing in common with the old file",
+  "ok": true,
+  "target": {
+   "sha256": "32597199342a9faf8f136addef0f1d8cb27bafc93a339e0e651f5d39cad5679f",
+   "size": 5000
+  }
+ },
+ {
+  "patch": "other-source.apkpatch",
+  "note": "made for a file of another size",
+  "ok": false
+ },
+ {
+  "patch": "outside.apkpatch",
+  "note": "adds to bytes past the end of the old file",
+  "ok": false
+ },
+ {
+  "patch": "negative.apkpatch",
+  "note": "a negative length",
+  "ok": false
+ },
+ {
+  "patch": "short-diff.apkpatch",
+  "note": "the diff stream ends early",
+  "ok": false
+ },
+ {
+  "patch": "too-much.apkpatch",
+  "note": "steps for more bytes than the target has",
+  "ok": false
+ },
+ {
+  "patch": "format-3.apkpatch",
+  "note": "a format from the future",
+  "ok": false
+ },
+ {
+  "patch": "cut-off.apkpatch",
+  "note": "a download that broke off",
+  "ok": false
+ }
+]

@@ -206,3 +206,8 @@ What: apd 0.12.2. Developer options is opened with `--activity-no-history`, so A
 Why: On the tablet (test 18) the screen stayed behind and the hint did nothing: Settings reads it only from a nested bundle, which `am` can't build. Approved by the user (lgtm, 2026-12-24). Closing Settings by force-stop would also close screens the user had open.
 Trade-off: leaving the screen before flipping the switch closes it too.
 Supersedes: opening at the USB debugging switch (0.12.1).
+
+## 2026-12-28T11:30Z — Shared sample patches; SoftFog Core applies release patches too
+What: `tests/samples/` holds nine small release patches (two that must apply, seven that must be refused) with what must come of each. apd's tests run them, and so do SoftFog Core's (koedx/softfog, core 0.10.0), whose in-app updater now uses the same patch files; softfog's CI compares its copy with this folder. The unit tests also run in this repository's CI (`tests.yml`). A change to how apd downloads or rebuilds an APK says what Core does about it. apd itself is unchanged.
+Why: In-app updates of amvc still fetched the whole APK, while apd fetched 0.45 MB. The user sees apd as Core's counterpart on the command line and wants work on one to reach the other; approved ("lgtm", 2026-12-28).
+Supersedes: nothing.

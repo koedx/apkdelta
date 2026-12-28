@@ -1,4 +1,4 @@
-# Status — 2026-12-24T10:06Z
+# Status — 2026-12-28T11:30Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.

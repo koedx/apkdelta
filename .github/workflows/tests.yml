@@ -1,0 +1,24 @@
+name: Tests
+
+# The unit tests, sample patches included (tests/samples/, shared with koedx/softfog). They also
+# run on the tablet; no device is needed.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "research/**", "**/*.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Unit tests
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q bsdiff zstd > /dev/null
+          python3 -m unittest discover -s tests

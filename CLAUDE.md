@@ -12,4 +12,5 @@ The user's global workflow is canonical in koedx/dotfiles `docs/workflow/` and a
 - Pruning cached APKs is always prompted, never automatic.
 - The tool runs on the tablet itself (Python 3.11+, `android-tools`, loopback adb); tests run there too: `python3 -m unittest discover -s tests`.
 - Release conventions for the user's apps (tags, digests, promotion, version bumps) are canonical in `docs/design.md`; other repos link there.
+- SoftFog Core's in-app updater (koedx/softfog) is apd's counterpart inside the user's apps: a change to how apd downloads or rebuilds an APK says in its decision what Core does about it, and a change to the patch format comes with new `tests/samples/`.
 - Apps are added by config (`apps/<app>.toml`), not by code changes.

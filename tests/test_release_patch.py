@@ -69,6 +69,23 @@ class Codec(unittest.TestCase):
         bspatch.apply(self.p("x"), self.p("old"), self.p("out"))
         self.assertEqual(self.rebuilt(), out)
 
+    def test_samples_shared_with_softfog_core(self):
+        """tests/samples/: SoftFog Core's ApkPatch.kt runs the same files (make_samples.py)."""
+        samples = os.path.join(HERE, "samples")
+        with open(os.path.join(samples, "samples.json")) as f:
+            wanted = json.load(f)
+        self.assertGreaterEqual(len(wanted), 9)
+        for w in wanted:
+            with self.subTest(w["patch"], note=w["note"]):
+                args = os.path.join(samples, w["patch"]), os.path.join(samples, "old.bin"), self.p("out")
+                if w["ok"]:
+                    bspatch.apply(*args)
+                    got = self.rebuilt()
+                    self.assertEqual((hashlib.sha256(got).hexdigest(), len(got)), (w["target"]["sha256"], w["target"]["size"]))
+                else:
+                    with self.assertRaises(bspatch.PatchError):
+                        bspatch.apply(*args)
+
     @unittest.skipUnless(shutil.which("bsdiff"), "bsdiff not installed")
     def test_real_bsdiff(self):
         new = self.old[:900_000] + b"inserted" * 100 + self.old[850_000:] + os.urandom(50_000)

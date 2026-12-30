@@ -105,8 +105,16 @@ A patch is used only when it costs less than a full download and saves at least 
 ## Partial files and resume
 - `<asset>.part` is always a prefix of the target; `<asset>.part.json` records the target's sha256 and size. A partial without a matching record, or larger than the target, is overwritten.
 - Interruption or network failure keeps the partial; a rerun resumes it.
-- Redirects are resolved once, re-resolved on error; 5 tries; each response must be 206 with a matching Content-Range.
+- The signed download URL is resolved once and again after every failure; each response must be 206 with a matching Content-Range. What follows a failure: Network failures.
 - Failed verification removes the partial. If the file had resumed an earlier partial, one full download from byte 0 follows in the same run; a failure then removes it too (exit 4).
+
+## Network failures
+What follows a failed request depends on what failed (`Patience`; the API, patches, full downloads and Firefox's single entries alike). Nothing asks for the network up front: apd looks at it only after a failure.
+- This device is offline (no route: connecting a UDP socket, which sends nothing, fails at once): apd says so and waits up to 10 minutes for the network, looking every 2 s, then goes on from the last byte. No try is used up. After that it stops with exit code 3 and keeps the partial. A VPN app that keeps its route up while the link below is gone looks online; then the next rule applies.
+- The server or the way to it (timeout, refused, broken connection, 5xx, 408, 429, a rate limit): again after 2, 4, 8, 16, 32 s (each varied by up to a quarter), at most 6 failures in a row; new bytes start the count again. A wait the server asks for (`Retry-After`, or GitHub's rate-limit reset) is kept if it is at most 2 minutes; a longer one stops the run and names the time.
+- A permanent answer (401, 403 without a rate limit, 404, 410, other 4xx): stop at once, exit code 3.
+- A signed download URL that has expired (403) is replaced at once.
+- Waits count down in place on a terminal; elsewhere one plain line. Ctrl-C keeps the partial.
 
 ## Patch failure memory
 A release patch that cannot be applied writes `<app>/state.json`; later runs for that app download in full. `--delta` tries a patch again, and success removes the record. Network interruptions are not recorded.

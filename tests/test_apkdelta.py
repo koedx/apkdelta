@@ -136,6 +136,7 @@ class Hub:
         self.served = 0
         self.api_hits = 0
         self.token = None          # set: the repo is private and the API wants this token
+        self.script = {}           # first path part (repos, dl, signed) -> answers to give first: (code, headers) or None
         self.auth_seen = []        # (path, Authorization) for every request that carried one
         hub = self
 
@@ -153,6 +154,9 @@ class Hub:
 
             def do_GET(self):
                 p = self.path.split("?")[0]
+                step = (hub.script.get(p.split("/")[1]) or [None]).pop(0)
+                if step:
+                    return self.send(step[0], b"{}", list(step[1].items()))
                 auth = self.headers.get("Authorization")
                 if auth:
                     hub.auth_seen.append((p, auth))
@@ -727,6 +731,125 @@ class Private(Base):
         with open(os.path.join(self.apps, "ex.toml"), "a") as f:
             f.write('private = "yes"\n')
         self.assertEqual(self.go("--dry-run"), 2)
+
+
+class Network(Base):
+    """What follows a failed request: offline, the server's trouble, a permanent answer."""
+
+    def run_with(self, *args, online=(True,), **kw):
+        """apd with online() answering from `online` (the last answer repeats). Records each pause's text."""
+        answers, self.waits = list(online), []
+        def pause(seconds, text, until=None, poll=1.0):
+            self.waits.append((text, seconds))
+            return bool(until) and any(until() for _ in range(int(seconds / poll)))
+        with mock.patch.object(ad, "online", lambda: answers.pop(0) if len(answers) > 1 else answers[0]), \
+                mock.patch.object(ad, "pause", pause):
+            return self.go(*args, **kw)
+
+    def test_offline_waits_without_using_tries(self):
+        real, left = ad.urllib.request.urlopen, [20]
+        def urlopen(*a, **k):
+            if left[0]:
+                left[0] -= 1
+                raise ad.urllib.error.URLError(OSError(101, "Network is unreachable"))
+            return real(*a, **k)
+        with mock.patch.object(ad.urllib.request, "urlopen", urlopen):
+            self.assertEqual(self.run_with(online=[False, False, True] * 20 + [True]), 0, self.log)
+        self.assertEqual({t for t, _ in self.waits}, {"waiting for the network"})
+        self.assertIn("this device is offline", self.log)
+        self.assertIn("the network is back", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_offline_for_too_long_keeps_the_partial(self):
+        self.hub.cut_after = 3_000_000
+        self.assertEqual(self.run_with(online=[False]), 3, self.log)
+        self.assertIn("still offline after 10 minutes", self.log)
+        self.assertEqual(os.path.getsize(self.final + ".part"), 3_000_000 - 1)     # -1: redirect probe byte
+        self.assertEqual(len(self.waits), 1)
+
+    def test_server_trouble_is_retried_with_growing_waits(self):
+        self.hub.script = {"repos": [(502, {})], "signed": [None, (503, {}), None, (500, {})]}
+        self.assertEqual(self.run_with(), 0, self.log)
+        self.assertEqual([t for t, _ in self.waits], ["retry 1 of 5", "retry 1 of 5", "retry 2 of 5"])
+        self.assertTrue(1.5 <= self.waits[1][1] <= 2.5 and 3 <= self.waits[2][1] <= 5, self.waits)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_a_server_that_stays_down_is_given_up(self):
+        self.hub.script = {"repos": [(503, {})] * 9}
+        self.assertEqual(self.run_with(), 3, self.log)
+        self.assertEqual(self.hub.script["repos"], [(503, {})] * 3)      # 6 tries
+        self.assertIn("no success in 6 tries", self.log)
+
+    def test_progress_starts_the_count_again(self):
+        cuts = [n * 1_000_000 for n in range(1, 8)]                     # 7 broken connections, each after 1 MB more
+        self.hub.cut_after = cuts.pop(0)
+        failed = ad.Patience.failed
+        def again(p, e, moved=False):
+            self.hub.cut_after = cuts.pop(0) if cuts else None
+            return failed(p, e, moved)
+        with mock.patch.object(ad.Patience, "failed", again):
+            self.assertEqual(self.run_with(), 0, self.log)
+        self.assertEqual([t for t, _ in self.waits], ["retry 1 of 5"] * 7)
+        self.assertEqual(self.read(self.final), self.v2)
+
+    def test_permanent_answers_are_not_retried(self):
+        for code in (401, 403, 404, 410):
+            with self.subTest(code=code):
+                self.hub.script = {"repos": [(code, {})] * 2}
+                self.assertEqual(self.run_with(), 3, self.log)
+                self.assertEqual((self.waits, len(self.hub.script["repos"])), ([], 1))
+        self.hub.script = {"dl": [(404, {})]}
+        self.assertEqual(self.run_with(), 3, self.log)
+        self.assertIn("the file is gone from the release", self.log)
+        self.assertEqual(self.waits, [])
+
+    def test_an_expired_signed_url_is_replaced_at_once(self):
+        self.hub.cut_after = 0
+        remote = ad.Remote(self.hub.url + "/dl/v2/App-armv7.apk")
+        remote.url = self.hub.url + "/signed/v2/App-armv7.apk"          # from an earlier request
+        self.hub.cut_after, self.hub.script = None, {"signed": [(403, {})]}
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(remote.read(5, 10), self.v2[5:15])
+        self.assertIn("the signed URL has expired", err.getvalue())
+
+    def test_the_servers_own_wait_counts(self):
+        self.hub.script = {"repos": [(429, {"Retry-After": "30"})]}
+        self.assertEqual(self.run_with(), 0, self.log)
+        self.assertEqual(self.waits, [("retry 1 of 5", 30.0)])
+        reset = str(int(ad.time.time()) + 1800)
+        self.hub.script = {"repos": [(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})]}
+        self.assertEqual(self.run_with(), 3, self.log)
+        self.assertRegex(self.log, r"asks to wait until \d{4}-\d\d-\d\dT\d\d:\d\dZ")
+        self.assertEqual(self.waits, [])
+
+    def test_asked_wait_reads_dates(self):
+        at = ad.email.utils.formatdate(ad.time.time() + 60, usegmt=True)
+        self.assertAlmostEqual(ad.asked_wait({"Retry-After": at}), 60, delta=2)
+        self.assertIsNone(ad.asked_wait({"Retry-After": "soon"}))
+        self.assertIsNone(ad.asked_wait({}))
+
+    def test_online_looks_up_a_route_only(self):
+        class NoRoute:
+            def __init__(self, *a): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def connect(self, a): raise OSError(101, "Network is unreachable")
+        with mock.patch.object(ad.socket, "socket", NoRoute):
+            self.assertFalse(ad.online())
+        with mock.patch.object(NoRoute, "connect", lambda *a: None), mock.patch.object(ad.socket, "socket", NoRoute):
+            self.assertTrue(ad.online())
+
+    def test_pause_counts_down_on_one_line(self):
+        class Terminal(io.StringIO):
+            def isatty(self): return True
+        with mock.patch.object(ad.time, "sleep", lambda s: None):
+            with contextlib.redirect_stderr(Terminal()) as err:
+                self.assertFalse(ad.pause(3, "retry 1 of 5"))
+            self.assertEqual(err.getvalue().count("\r"), 4)
+            self.assertNotIn("\n", err.getvalue())
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertTrue(ad.pause(600, "waiting for the network", lambda: True, 2.0))
+            self.assertEqual(err.getvalue(), "  waiting for the network, up to 600 s\n")
 
 
 class Resume(Base):

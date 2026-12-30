@@ -102,8 +102,9 @@ def run(cmd):
         raise Fail(f"{cmd[0]} failed (exit {p.returncode}): {p.stderr.decode(errors='replace').strip()[:300]}", 4)
 
 
-def fetch_range(url, start, length, tries=5):
-    for k in range(1, tries + 1):
+def fetch_range(url, start, length):
+    patience = ad.Patience("range of the target APK")
+    while True:
         try:
             req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + length - 1}",
                                                        "User-Agent": ad.AGENT})
@@ -114,11 +115,9 @@ def fetch_range(url, start, length, tries=5):
                 data = r.read()
             if len(data) == length:
                 return data
-            raise Fail(f"short range read {len(data)}/{length}", 3)
+            raise OSError(f"short range read {len(data)}/{length}")
         except ad.NET_ERRORS as e:
-            warn(f"range fetch try {k}/{tries} failed: {e}")
-            time.sleep(min(2 ** k, 20))
-    raise Fail(f"could not fetch bytes {start}+{length} of {url}", 3)
+            patience.failed(e)
 
 
 def extract(t, member, dest):

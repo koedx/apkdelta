@@ -6,7 +6,7 @@ Every APK is verified against the release asset's SHA-256 digest before it is in
 docs/design.md. Logs go to stderr.
 """
 import datetime, fnmatch, hashlib, http.client, json, os, re, shlex, shutil, struct
-import collections, subprocess, sys, threading, time, zlib
+import collections, email.utils, random, socket, subprocess, sys, threading, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
 try:
@@ -14,7 +14,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.14.0"
+APP_VERSION = "0.15.0"
 REVISION_DATE = "2026-12-30 UTC"
 
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
@@ -36,6 +36,11 @@ LOOPBACK = ("localhost:5555", "127.0.0.1:5555", "emulator-5554")   # one device:
 ADB_WAIT = 120.0            # seconds to wait for the user to bring adb back
 ADB_POLL = 2.0              # seconds between looks at adb while waiting
 SYSTEM_BIN = "/system/bin"  # Android's own tools
+NET_TRIES = 6               # failures in a row, without a new byte, before the server is given up
+NET_WAIT = 2.0              # seconds before the first retry; doubles each time
+OFFLINE_WAIT = 600.0        # seconds to wait for this device's own network
+OFFLINE_POLL = 2.0          # seconds between looks at it
+LONGEST_WAIT = 120.0        # a server that asks for a longer pause ends the run
 NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError)
 
 
@@ -292,20 +297,107 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_json(url, token=None):
-    req = urllib.request.Request(url, headers=api_headers(token))
+def online():
+    """Whether this device has a route to the internet. Connecting a UDP socket sends nothing: it only looks up
+    the route, and fails at once without one. Asked only after a request has failed. A VPN app that keeps its
+    route up while the link below it is gone looks online; then the retries' limit applies."""
+    for family, address in ((socket.AF_INET, "1.1.1.1"), (socket.AF_INET6, "2606:4700:4700::1111")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect((address, 53))
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def pause(seconds, text, until=None, poll=1.0):
+    """Wait, counting down in place on a terminal (one plain line elsewhere), or until until() is true."""
+    tty = sys.stderr.isatty()
+    if not tty:
+        log(f"  {text}, up to {seconds:.0f} s" if until else f"  {text} in {seconds:.0f} s")
+    left = seconds
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        hint = {401: " (the GitHub token was rejected; renew it)",
-                404: " (no such repo or release" + (", or the token can't read this repo)" if token else
-                                                    "; for a private repo set private = true in its config)"),
-                403: " (possibly the unauthenticated API rate limit; try again later)",
-                429: " (API rate limit; try again later)"}.get(e.code, "")
-        raise Fail(f"GitHub API returned {e.code} for {url}{hint}")
-    except (*NET_ERRORS, ValueError) as e:
-        raise Fail(f"GitHub API unreachable: {e}")
+        while left > 0:
+            if tty:
+                sys.stderr.write(f"\r  {text}: {left:.0f} s \x1b[K")
+                sys.stderr.flush()
+            time.sleep(min(poll, left))
+            left -= poll
+            if until and until():
+                return True
+        return False
+    finally:
+        if tty:
+            sys.stderr.write("\r\x1b[K")
+            sys.stderr.flush()
+
+
+def asked_wait(headers):
+    """Seconds the server asks to wait: Retry-After (seconds or a date), else GitHub's rate-limit reset. None: neither."""
+    after = headers.get("Retry-After") or ""
+    if after.strip().isdigit():
+        return float(after)
+    try:
+        return max(email.utils.parsedate_to_datetime(after).timestamp() - time.time(), 0.0)
+    except (TypeError, ValueError):
+        pass
+    if headers.get("X-RateLimit-Remaining") == "0" and (headers.get("X-RateLimit-Reset") or "").isdigit():
+        return max(int(headers["X-RateLimit-Reset"]) - time.time(), 0.0)
+    return None
+
+
+class Patience:
+    """Decides what follows a failed request, by what failed:
+    - this device is offline: wait for its network; no try is used up;
+    - the server or the way to it (timeout, refused, 5xx, 408, 429, a rate limit): try again after a growing wait,
+      NET_TRIES failures in a row at most;
+    - a permanent answer (401, 404, other 4xx): stop at once.
+    failed() returns when it is time to try again, else raises Fail (exit code 3)."""
+
+    def __init__(self, what, hints=None):
+        self.what, self.hints, self.tries = what, hints or {}, 0
+
+    def failed(self, e, moved=False):
+        """moved: new bytes arrived since the last failure, so the count starts again."""
+        if moved:
+            self.tries = 0
+        wait = None
+        if isinstance(e, urllib.error.HTTPError):
+            wait = asked_wait(e.headers)
+            if not (e.code >= 500 or e.code in (408, 429) or (e.code == 403 and wait is not None)):
+                raise Fail(f"{self.what}: the server answered {e.code}{self.hints.get(e.code, '')}")
+            if wait is not None and wait > LONGEST_WAIT:
+                at = datetime.datetime.fromtimestamp(time.time() + wait, datetime.timezone.utc)
+                raise Fail(f"{self.what}: the server answered {e.code} and asks to wait until {at:%Y-%m-%dT%H:%MZ}")
+        elif not online():
+            log()
+            warn(f"{self.what}: this device is offline ({clean(e)})")
+            if not pause(OFFLINE_WAIT, "waiting for the network", online, OFFLINE_POLL):
+                raise Fail(f"{self.what}: still offline after {OFFLINE_WAIT / 60:.0f} minutes; a rerun goes on from here")
+            log("  the network is back")
+            return
+        self.tries += 1
+        if self.tries >= NET_TRIES:
+            raise Fail(f"{self.what}: no success in {NET_TRIES} tries: {clean(e)}")
+        wait = max(NET_WAIT * 2 ** (self.tries - 1) * random.uniform(0.75, 1.25), wait or 0.0)
+        log()
+        warn(f"{self.what}: {clean(e)}")
+        pause(wait, f"retry {self.tries} of {NET_TRIES - 1}")
+
+
+def http_json(url, token=None):
+    patience = Patience(f"GitHub API {url}", {
+        401: " (the GitHub token was rejected; renew it)",
+        404: " (no such repo or release" + (", or the token can't read this repo)" if token else
+                                            "; for a private repo set private = true in its config)"),
+        403: " (refused)"})
+    while True:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=api_headers(token)), timeout=30) as r:
+                return json.load(r)
+        except (*NET_ERRORS, ValueError) as e:
+            patience.failed(e)
 
 
 def resolve(url, token=None):
@@ -330,7 +422,8 @@ def resolve(url, token=None):
 
 
 class Remote:
-    """Single-range reader with URL re-resolution and retry."""
+    """Single-range reader. Resolves the asset's signed URL, again after each failure, and goes on from the last
+    byte; Patience decides whether and when."""
 
     def __init__(self, page_url, token=None):
         self.page_url = page_url
@@ -340,13 +433,16 @@ class Remote:
         self.bytes = 0
         self.body = []          # (bytes, seconds) of each completed response body
 
-    def stream(self, start, end, sink, tries=5):
+    def stream(self, start, end, sink):
         """Fetch bytes [start, end) with ONE Range header, calling sink(bytes). Resumes on error."""
         pos = start
-        attempt = 0
+        patience = Patience("download", {404: " (the file is gone from the release)"})
+        fresh = False                               # self.url was signed for this very try
         while pos < end:
+            before = pos
             try:
-                if self.url is None or attempt > 0:
+                fresh = self.url is None
+                if fresh:
                     log("  resolving release URL ...")
                     self.url = resolve(self.page_url, self.token)
                     if self.token and self.url == self.page_url:
@@ -380,12 +476,12 @@ class Remote:
                 if pos < end:
                     raise urllib.error.URLError("short read")
             except NET_ERRORS as e:
-                attempt += 1
-                if attempt >= tries:
-                    raise Fail(f"network failure at byte {pos}: {e}")
-                log()
-                warn(f"{e}; retry {attempt}/{tries - 1} from byte {pos} in {2 * attempt}s")
-                time.sleep(2 * attempt)
+                self.url = None
+                if isinstance(e, urllib.error.HTTPError) and e.code == 403 and not fresh:
+                    log("  the signed URL has expired")
+                    continue
+                patience.failed(e, moved=pos > before)
+                log(f"  going on from byte {pos}")
 
     def read(self, start, n):
         buf = bytearray()

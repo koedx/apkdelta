@@ -238,3 +238,9 @@ Why: The user asked whether it earns its complexity (2026-12-30). Over the 17 up
 Price: an installed build without a fitting patch means a full download, and an app whose releases carry no patches always downloads in full. None is configured.
 SoftFog Core: drops its counterpart too (core 0.11.0).
 Supersedes: the range-delta engine (the project's first design, 2026-11-29) and its cost model (0.4.0); "A range delta is planned only without a usable patch" (2026-12-23T11:32Z).
+
+## 2026-12-30T10:13Z — Network failures by kind (apd 0.15.0)
+What: design.md, "Network failures". Offline waits without using up tries; the server's trouble is retried with doubling waits and a limit that new bytes reset; a permanent answer stops at once. The release list, never retried before, follows the same rules, as do single entries of a Firefox patch.
+Why: Every failure was treated alike: four quick retries, also for a 404 and while the tablet was offline, and none for the release list. The user's rule for network code (dotfiles, scripting rules) asks for the difference. Proposed 2026-12-24, approved with "lgtm" on 2026-12-30.
+SoftFog Core: unchanged. Its updater retries 5 times with growing waits; telling offline apart there is a change of its own (Android reports the network to apps directly).
+Supersedes: 5 tries for every range request.

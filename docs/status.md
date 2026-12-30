@@ -1,6 +1,7 @@
-# Status — 2026-12-30T10:05Z
+# Status — 2026-12-30T10:13Z
 
 ## UNVERIFIED claims
+- apd 0.15.0 on the tablet: that a lost Bluetooth link is seen as offline. SocksDroid may keep its route up; then the failure counts as the server's trouble and apd stops after 6 tries, partial kept (test 14).
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
 - Adb preflight cases not yet met on the tablet: declined, rebooted (port property empty), unauthorized, offline.
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
@@ -84,6 +85,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - apd 0.12.3: 169 local tests pass (15 skipped), 2 of them new, on reopening.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-30 UTC
+- apd 0.15.0 (network failures by kind): 174 local tests pass (10 skipped), 11 of them on this. In a network namespace without a route, apd named the cause and stopped with exit code 3 (wait shortened to 6 s).
 - apd 0.14.0 (patch or full): 163 local tests pass (10 skipped); 253 lines of code fewer.
 - fenix-nightly.yml of 0.13.0 on GitHub (run 52725978165, 2026-12-30T09:57Z): 2 patches at once, published after 4.5 min, the older release deleted.
 - apd 0.13.0: 177 local tests pass (10 skipped); 0.13.1: 178, one of them that a staged patch reads base.apk without a single adb read.
@@ -127,6 +129,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 11. Reopening (0.12.3): with auto-rotate off, `apd install tbdm --open`; TBxDM opens and `adb -s emulator-5554 shell settings get system accelerometer_rotation` still prints 0.
 12. Patches without an anchor (0.13.0), after the workflow is on `main`: `apd check fenix-nightly`, then `apd upgrade fenix-nightly`. With a patch from the installed build it upgrades; without one it asks CI, and about 5 minutes later the same command upgrades.
 13. Patch or full (0.14.0): `apd upgrade amvc` takes the patch; `apd install amvc TAG --full --no-install`, Ctrl-C partway and rerun: resumes.
+14. Network failures (0.15.0): `apd install amvc --full --no-install`, switch Bluetooth off partway, wait, switch it on: apd says offline (or retries) and goes on from the same byte.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
@@ -142,13 +145,6 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 5b. DONE 2026-12-24: `patches` job live in amvc, tbdm and InExact; the first builds with it published patches from every older dev build kept (4, 9, 4). Next: try one with `apd upgrade` on the tablet. — Sonnet
 6. Staged patches (Firefox), per-entry mode of format 2 (decisions.md 2026-12-08T10:14Z): bsdiff with xz streams for changed entries ≥ 1 MiB, reusing bspatch.py, in apkpatch.py's `build()` (the engine behind apd since 0.6.0; `load()` checks the format number); tests in the workspace, then apply time and RAM on the tablet. — Sonnet
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
-
-## Proposed 2026-12-24, waiting for the user
-apd 0.15.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
-- Today every network error is treated alike: `Remote.stream` retries 4 times (waits 2, 4, 6, 8 s), also for a permanent HTTP error such as 404 and while the tablet is offline; the release metadata request (`http_json`) is not retried at all. Resume, skip-if-verified and atomic rename already work.
-- Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
-- Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.
-- Local check without traffic: a UDP `connect()` to a public address sends nothing and fails at once without a route. UNVERIFIED on the tablet, where a VPN-style proxy (SocksDroid) can keep a route up while Bluetooth is down.
 
 ## Patch size against age of the base, measured 2026-12-30T06:14Z (Claude workspace)
 Firefox Nightly armeabi-v7a, today's staged-patch format (zstd -22), before encryption; target 2026-12-29T09 (versionCode 2016204880, 137.9 MB). The 23-day value is from the workflow run of 2026-12-29.

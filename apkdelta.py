@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.13.0"
+APP_VERSION = "0.13.1"
 REVISION_DATE = "2026-12-30 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
@@ -30,7 +30,7 @@ RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unkn
     "patch_Bps": 5e6,       # release patch: target bytes rebuilt per second (bspatch.py; a guess until measured)
 }
 EWMA = 0.25                 # weight of a new measurement in the stored average
-RATES_FORMAT = 2            # 2: spawn_s measured with dd seed reads (format 1 included tail's skip time)
+RATES_FORMAT = 3            # 2: spawn_s measured with dd seed reads; 3: rebuild_Bps with base.apk read directly
 CHUNK = 1 << 20
 NET_CHUNK = 16 << 10   # network reads: small, so progress moves smoothly even on a slow link
 SEED_BS = 65536             # dd block size for seed reads; skip= seeks, so a read costs the same at any offset
@@ -815,7 +815,8 @@ class Rates:
         self.data = {k: v for k, v in stored.items()
                      if k in RATE_DEFAULTS and isinstance(v, (int, float)) and v > 0}
         if stored.get("format") != RATES_FORMAT:
-            self.data.pop("spawn_s", None)
+            for k in ("spawn_s", "rebuild_Bps"):
+                self.data.pop(k, None)
         self.utc = read_json(self.path).get("utc")
         self.pinned = {}
         for item in filter(None, os.environ.get("APKDELTA_RATES", "").split(",")):

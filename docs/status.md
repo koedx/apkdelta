@@ -1,4 +1,4 @@
-# Status — 2026-12-30T09:36Z
+# Status — 2026-12-30T09:57Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
@@ -6,7 +6,7 @@
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
-- Staged-patch rebuilds read every unchanged or small entry with two adb calls: 8,093 calls for Firefox 2016200560 → 2016204880 (counted 2026-12-30 UTC). At 0.11 to 0.16 s a call that is about 15 to 22 min, the whole measured rebuild time; the same rebuild from a local file takes 12 s in the workspace. Reading base.apk directly, as release patches do, should leave a few minutes at most on the tablet (an estimate). Proposed, not done.
+- apd 0.13.1 on the tablet: a Firefox rebuild with base.apk read directly takes a few minutes at most (an estimate). Before, each unchanged or small entry took two adb calls, 8,093 for 2016200560 → 2016204880 (counted 2026-12-30 UTC): at 0.11 to 0.16 s a call, 15 to 22 min, the whole measured rebuild time. From a local file the same rebuild takes 12 s in the workspace.
 - A SoftFog app resuming a paused download after an apd install (its "ready" answer was seen from tbdm 0.7.34, test 17, with no download running).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
@@ -89,7 +89,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - apd 0.12.3: 169 local tests pass (15 skipped), 2 of them new, on reopening.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-30 UTC
-- apd 0.13.0: 177 local tests pass (10 skipped).
+- apd 0.13.0: 177 local tests pass (10 skipped); 0.13.1: 178, one of them that a staged patch reads base.apk without a single adb read.
 - `fenix_nightly.py` against the real archive with a stand-in for gh (zstd -3 for speed): 3 builds found by versionCode and patched to 2016204984, old releases deleted, a build that doesn't exist reported and its tag kept, a rerun made only what was missing. One encrypted patch applied with `apd install FILE --seed-apk`: byte-exact.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-24 UTC

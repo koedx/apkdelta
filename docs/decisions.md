@@ -226,3 +226,8 @@ Not done: chains or a tree of patches. Four daily patches cost 86.2 MB, the dire
 Also: a delta or patch must save at least 1 MB, for every app, instead of fetching at most 90%: what counts on a slow link is bytes, not a share (the user, 2026-12-30). Approved with "lgtm", 2026-12-30.
 SoftFog Core: its updater keeps its own 90% limit for now; for apps of 5 to 10 MB the two rules rarely differ. Staged patches don't concern it.
 Supersedes: one patch from the anchor (2026-12-08T06:20Z, 2026-12-23T11:32Z); the 90% limit of the worth-it gate.
+
+## 2026-12-30T09:57Z — Staged patches read the installed APK directly (apd 0.13.1)
+What: A staged patch opens the installed base.apk itself where it can, as release patches do since 0.11.0; over adb stays the fallback. The stored rebuild speed is forgotten once (`rates.json` format 3), because it was measured the slow way.
+Why: The user asked why a Firefox rebuild takes 21 minutes (2026-12-30). Nearly all of it was the start of 8,093 adb calls (status.md). Approved with "lgtm", 2026-12-30.
+Supersedes: reading the seed over adb only (2026-12-08T06:20Z).

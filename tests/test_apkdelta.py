@@ -45,7 +45,7 @@ if verb == "shell":
     if cmd.startswith("pm list packages"):
         asked = cmd.split()[-1]
         if apk and asked in [pkg, *env.get("FAKE_EXTRA_PKGS", "").split(",")]: print("package:" + asked)
-    elif cmd.startswith("pm path"): print("package:/data/app/x==/base.apk")
+    elif cmd.startswith("pm path"): print("package:" + env.get("FAKE_BASE", "/data/app/x==/base.apk"))
     elif cmd.startswith("stat"): print(os.path.getsize(apk))
     elif cmd.startswith("dumpsys"):
         print("    versionCode=" + env.get("FAKE_VC", "7") + " minSdk=21 targetSdk=34")
@@ -75,6 +75,7 @@ if verb == "shell":
             print("Broadcast completed: result=0")
     else: sys.exit("unknown shell command " + cmd)
 elif verb == "exec-out":
+    with open(env["FAKE_LOG"] + ".reads", "a") as f: f.write("read\n")
     m = re.fullmatch(r"dd if=\S+ bs=(\d+) skip=(\d+) count=(\d+) 2>/dev/null", rest[0])
     bs, skip, count = (int(g) for g in m.groups())
     start, n = bs * skip, bs * count
@@ -1003,10 +1004,11 @@ class SeedReads(Base):
     def test_format_1_rates_drop_the_adb_call_time(self):
         os.makedirs(self.cache)
         with open(os.path.join(self.cache, "rates.json"), "w") as f:
-            json.dump({"spawn_s": 0.93, "bw_Bps": 300000}, f)
+            json.dump({"spawn_s": 0.93, "rebuild_Bps": 108000, "bw_Bps": 300000, "format": 2}, f)
         with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
             r = ad.Rates(self.cache)
         self.assertNotIn("spawn_s", r.data)
+        self.assertNotIn("rebuild_Bps", r.data)      # measured while every entry was read over adb
         self.assertEqual(r.data["bw_Bps"], 300000)
 
 
@@ -1375,6 +1377,18 @@ class Update(Base):
 
     @unittest.skipUnless(shutil.which("zstd"), "zstd CLI needed")
     def test_patch_app_full_update(self):
+        self.patch_update()
+        self.assertIn("read over adb, entry by entry", self.log)
+
+    @unittest.skipUnless(shutil.which("zstd"), "zstd CLI needed")
+    def test_patch_app_reads_the_installed_apk_directly(self):
+        base = os.path.join(self.tmp, "base.apk")
+        shutil.copy(os.path.join(self.tmp, "v1.apk"), base)
+        self.patch_update({"FAKE_BASE": base})
+        self.assertIn("source: read directly", self.log)
+        self.assertFalse(os.path.exists(self.installlog + ".reads"))     # not one entry over adb
+
+    def patch_update(self, env=None):
         sys.path.insert(0, os.path.join(ROOT, "patchgen"))
         import mkpatch
         with open(os.path.join(self.apps, "fx.toml"), "w") as f:
@@ -1390,7 +1404,8 @@ class Update(Base):
         with mock.patch.object(apd.ap, "keepalive", lambda *a: None), \
                 mock.patch.object(apd.ap, "set_anchor", lambda *a: anchors.append(a)), \
                 mock.patch.dict(os.environ, {"APKPATCH_ALLOW_ANY_ZLIB": "1"}):
-            self.ok("--open", "--patches", os.path.join(self.tmp, "patches"), verb="upgrade", apps=("fx",), answers="y\nn\n")
+            self.ok("--open", "--patches", os.path.join(self.tmp, "patches"), verb="upgrade", apps=("fx",), answers="y\nn\n",
+                    env=env or {})
         built = os.path.join(self.cache, "fx", "b9", "App-armv7.apk")
         self.assertEqual(self.read(built), self.v2)
         self.assertEqual(self.installs(), [f"emulator-5554 -r {built}"])

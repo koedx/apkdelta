@@ -385,6 +385,13 @@ def readable_here(inst):
         return False
 
 
+def open_installed(path, adb):
+    """The installed APK as a seed, opened directly when possible. A staged patch reads thousands of entries, and
+    over adb each takes two calls of 0.1 to 0.2 s: that made a Firefox rebuild on the tablet last 21 minutes."""
+    seed = ad.Seed(path, adb)
+    return LocalSeed(path) if readable_here({"path": path, "size": seed.size}) else seed
+
+
 def pick_release_patch(rel, inst, adb):
     """The release's patch made from the installed base.apk, or None."""
     if not rel.get("patches"):
@@ -495,14 +502,17 @@ def prepare(p, adb, seed_apks, root, no_install, app=None):
             raise Fail(f"installed versionCode {vc} is not this patch's seed ({p.man['seed']['versionCode']})", 2)
         paths = [l.strip()[8:] for l in adb.text(f"pm path {p.pkg}").splitlines() if l.strip().startswith("package:")]
         base = next(x for x in paths if x.endswith("/base.apk"))
-        bs = ad.Seed(base, adb)
+        bs = open_installed(base, adb)
         certs = ad.signer_certs(bs, *ad.parse_zip(bs, bs.size))
         ad.show_certs(certs)
         if tg["cert_sha256"] not in certs:
             raise Fail("the installed app is signed with a different certificate than the target, so Android "
                        "would refuse this update (it would need an uninstall, which deletes the app's data)", 2)
         log("  certificate matches the target's")
-    seeds = SeedIndex([LocalSeed(x) for x in seed_apks] if seed_apks else [ad.Seed(x, adb) for x in paths])
+    sources = [LocalSeed(x) for x in seed_apks] if seed_apks else [open_installed(x, adb) for x in paths]
+    direct = all(isinstance(x, LocalSeed) for x in sources)
+    log("  source: " + ("read directly" if direct else "read over adb, entry by entry (slow for a large app)"))
+    seeds = SeedIndex(sources)
     done = os.path.exists(final) and ad.verify(final, tg["size"], tg["sha256"])
     big = max([e["size"] + e["seed_size"] for e in p.man["plan"] if e.get("src") == "big"] or [0])
     s = p.man["sizes"]
@@ -512,7 +522,7 @@ def prepare(p, adb, seed_apks, root, no_install, app=None):
     log(f"  disk   : need {mb(need)} (incl. 64 MB margin), free {mb(free_bytes(outdir))}")
     if need > free_bytes(outdir):
         raise Fail("not enough free space", 2)
-    steps = [] if done else ["read the installed app's files" + ("" if seed_apks else " over adb"),
+    steps = [] if done else ["read the installed app's files" + ("" if direct else " over adb"),
                              "rebuild the target APK"]
     return types.SimpleNamespace(final=final, part=final + ".part", tmp=os.path.join(outdir, ".apkpatch-tmp"),
                                  seeds=seeds, done=done, steps=steps)

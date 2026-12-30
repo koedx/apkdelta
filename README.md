@@ -31,8 +31,8 @@ apd <verb> -h                  # a verb's options; Tab completes verbs, apps, ca
 ```
 
 Each app in `apps/` updates one way: from GitHub release assets (most apps), by a patch the release carries
-for the installed build, a range delta or a full download, whichever is cheapest; or by binary patches staged by CI as releases of this repo (Firefox Nightly: `apps/fenix-nightly.toml`; first install
-by hand, then `apd anchor fenix-nightly`). A delta is used only when it is cheaper than a full download
+for the installed build, or a full download; or by binary patches staged by CI as releases of this repo (Firefox Nightly: `apps/fenix-nightly.toml`; first install
+by hand, then `apd anchor fenix-nightly`). A patch is used only when it is cheaper than a full download
 (docs/design.md "Worth-it gate"). Options: `--full`, `--delta`, `--no-install`, `--serial S`.
 
 Private repos (`private = true`) need a GitHub token: `gh auth login` once (`pkg install gh`),

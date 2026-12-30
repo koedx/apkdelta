@@ -1,25 +1,20 @@
-# Status — 2026-12-30T09:57Z
+# Status — 2026-12-30T10:05Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
 - Adb preflight cases not yet met on the tablet: declined, rebooted (port property empty), unauthorized, offline.
-- apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
-- Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
 - apd 0.13.1 on the tablet: a Firefox rebuild with base.apk read directly takes a few minutes at most (an estimate). Before, each unchanged or small entry took two adb calls, 8,093 for 2016200560 → 2016204880 (counted 2026-12-30 UTC): at 0.11 to 0.16 s a call, 15 to 22 min, the whole measured rebuild time. From a local file the same rebuild takes 12 s in the workspace.
 - A SoftFog app resuming a paused download after an apd install (its "ready" answer was seen from tbdm 0.7.34, test 17, with no download running).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
 - apd 0.6.0 on the tablet (local tests only): the verbs and batch prompts; the fenix-nightly check and update against the staged patches (now releases of koedx/apkdelta; nothing staged yet); `apd install FILE` moving the anchor for the local 161 to 164 patch assumes its manifest names the series `fenix-nightly`.
-- apkdelta 0.4.1's dd seed reader on the tablet (local tests only); throughput of large dd copies over adb.
 - age on the tablet (`pkg install age`) and on ubuntu-latest (`apt-get install age`); decrypt time on the tablet.
-- Worth-it gate defaults: the slow-link default rates (1 s round trip, 200 kB/s, adb read 20 MB/s, adb call 0.3 s, rebuild 5 MB/s) are guesses until rates.json has tablet measurements; time to first byte as the per-request cost (TCP/TLS setup through the proxy included) is assumed, not measured; 2x link weight and 90% limit are judgement calls to revisit after a few tablet runs.
 - The patch engine on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
-- apd 0.13.0 on the tablet: a Firefox upgrade and asking CI for a patch (test 12); and the new fenix-nightly.yml on GitHub: run time and memory with 4 patches at once.
+- apd 0.13.0 on the tablet: a Firefox upgrade and asking CI for a patch (test 12); the new fenix-nightly.yml with 4 patches at once.
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
-- On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
 - Patch-format study (below): sizes come from two Firefox Nightly pairs only; apply time and RAM on the tablet for a plain-Python bsdiff applier and for an armv7 Zucchini build are not measured.
 
@@ -89,6 +84,8 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - apd 0.12.3: 169 local tests pass (15 skipped), 2 of them new, on reopening.
 
 ## Verified in the workspace (Linux, not the tablet), 2026-12-30 UTC
+- apd 0.14.0 (patch or full): 163 local tests pass (10 skipped); 253 lines of code fewer.
+- fenix-nightly.yml of 0.13.0 on GitHub (run 52725978165, 2026-12-30T09:57Z): 2 patches at once, published after 4.5 min, the older release deleted.
 - apd 0.13.0: 177 local tests pass (10 skipped); 0.13.1: 178, one of them that a staged patch reads base.apk without a single adb read.
 - `fenix_nightly.py` against the real archive with a stand-in for gh (zstd -3 for speed): 3 builds found by versionCode and patched to 2016204984, old releases deleted, a build that doesn't exist reported and its tag kept, a rerun made only what was missing. One encrypted patch applied with `apd install FILE --seed-apk`: byte-exact.
 
@@ -116,22 +113,20 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 - Certificate fingerprint of the real run-6 APK matched androguard.
 - Both source bugs reproduced against filen_delta.py (spec 17) with a mock server: a rerun after interruption truncates the .part; a complete bad .part fails forever with --full without fetching anything.
 
-## Known issues
-- After a seed failure rolls the partial back, `.part.json` keeps `seed: true` even when no seed bytes remain (found by reading the code). If a later run's verification of that partial failed, state.json would blame seed bytes. Not fixed.
-
 ## Tablet test plan (parity with filen_delta; apd verbs since 0.6.0)
 1. `apd install filen --dry-run`
-2. With run 6 installed and an empty cache, `apd install filen apk-7153fce-run6`: delta from the same version, about 0.1 MB to fetch. Covers delta, progress bar, verify, install.
+2. Gone with the range delta (0.14.0).
 3. Rerun the same command with the network off: cached install.
 4. Full download and resume (154 MB): `apd install filen <tag> --full --no-install` on an uncached tag, Ctrl-C partway, rerun.
-5. Seed failure fallback: run `adb kill-server` during an assembly. It records a delta failure; clear it with `--delta`.
-6. Worth-it gate (0.4.0): `apd install filen --dry-run` twice; the first `link :` line shows defaults, the second measured rates from `~/dev/apkdelta/apks/rates.json`. Then `APKDELTA_RATES=bw_Bps=50000000 apd install filen --dry-run` should prefer a full download, and adding `--delta` should force the delta.
+5. Gone with the range delta (0.14.0).
+6. Gone with the range delta (0.14.0).
 7. Check (0.5.0): `apd check; echo $status` with filen current, then with an older filen installed (expect 100 and `filen` on stdout); `apd check amvc` with the device disconnected from adb (`adb disconnect`) reports unknown, exit 0. Note whether the log says "hashing over adb instead" (no toybox sha256sum).
 8. Batch (0.7.0): with two apps behind, `apd upgrade --dry-run`, then `apd upgrade` and answer `2` at the menu: only the second is installed, then one cleanup prompt. `apd u filen` asks [y/N].
 9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
 10. Adb preflight (0.12.2): turn USB debugging off, then `apd upgrade tbdm` and answer `y`: once the switch is on, Termux comes back by itself, no Developer options screen is left among the recent apps, and the run goes on. Answering `n` stops with exit code 2; `apd check tbdm` only names the cause.
 11. Reopening (0.12.3): with auto-rotate off, `apd install tbdm --open`; TBxDM opens and `adb -s emulator-5554 shell settings get system accelerometer_rotation` still prints 0.
 12. Patches without an anchor (0.13.0), after the workflow is on `main`: `apd check fenix-nightly`, then `apd upgrade fenix-nightly`. With a patch from the installed build it upgrades; without one it asks CI, and about 5 minutes later the same command upgrades.
+13. Patch or full (0.14.0): `apd upgrade amvc` takes the patch; `apd install amvc TAG --full --no-install`, Ctrl-C partway and rerun: resumes.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
@@ -149,7 +144,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
 
 ## Proposed 2026-12-24, waiting for the user
-apd 0.14.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
+apd 0.15.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
 - Today every network error is treated alike: `Remote.stream` retries 4 times (waits 2, 4, 6, 8 s), also for a permanent HTTP error such as 404 and while the tablet is offline; the release metadata request (`http_json`) is not retried at all. Resume, skip-if-verified and atomic rename already work.
 - Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
 - Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.
@@ -176,10 +171,3 @@ From each build to the next one kept, unchanged entries of 64 KiB or more taken 
 | InExact | 4 | 0% | 0.26 to 0.51 of 5.1 MB |
 
 All 17 newer builds carry patches. Filen run 8 → run 9: 3% (above).
-
-## Proposed 2026-12-30T09:36Z, waiting for the user
-Drop the range delta in apd and in SoftFog Core: a patch, else the full APK.
-- Goes: planning, coalescing, its part of the cost model, assembly from two sources, the seed-speed rates.
-- Stays: resuming downloads with Range, the certificate shown before a first install, reading the installed APK for patches (Firefox and release patches), the memory of a failed patch.
-- Price: an update without a fitting patch is a full download. An app without patches of its own (none configured) would lose its only saving.
-- Before the network work (apd 0.14.0 above), which then has fewer transfers to cover.

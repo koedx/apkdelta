@@ -8,7 +8,7 @@ The user's global workflow is canonical in koedx/dotfiles `docs/workflow/` and a
 
 ## apkdelta
 - Never install anything whose SHA-256 doesn't match the release's digest; a release without a digest is not installed.
-- After one failed delta for an app, use a full download by default for that app.
+- After one failed patch for an app, use a full download by default for that app.
 - Pruning cached APKs is always prompted, never automatic.
 - The tool runs on the tablet itself (Python 3.11+, `android-tools`, loopback adb); tests run there too: `python3 -m unittest discover -s tests`.
 - Release conventions for the user's apps (tags, digests, promotion, version bumps) are canonical in `docs/design.md`; other repos link there.

@@ -154,7 +154,7 @@ class ReleasePatch(base.Base):
     def setUp(self):
         super().setUp()
         import random
-        rnd = random.Random(9)          # every large entry changes, so a range delta is not worth it
+        rnd = random.Random(9)          # every large entry changes
         entries = [("classes.dex", rnd.randbytes(900_000)), ("lib/a.so", rnd.randbytes(3_000_000))]
         tweak = lambda b: bytes((x + (i % 1000 == 0)) & 255 for i, x in enumerate(b))
         self.v1 = base.make_apk(os.path.join(self.tmp, "v1.apk"), entries, self.cert)
@@ -204,7 +204,7 @@ class ReleasePatch(base.Base):
     def test_check_reports_the_patch(self):
         self.assertEqual(self.check(), 100, self.log)
         self.assertRegex(self.log, r"ex +differs .* patch\n")
-        self.assertEqual(self.hub.served, 0)         # no range delta is planned when a patch fits
+        self.assertEqual(self.hub.served, 0)         # matching a patch costs no request
         self.assertFalse(os.path.exists(self.final))
 
     def test_other_installed_build_ignores_the_patch(self):
@@ -224,7 +224,7 @@ class ReleasePatch(base.Base):
     def test_full_flag_and_fast_link(self):
         self.ok("--full", "--dry-run")
         self.assertIn("full download (--full)", self.log)
-        fast = {"APKDELTA_RATES": "rtt_s=0.01,bw_Bps=90000000,seed_Bps=20000000,spawn_s=0.3,patch_Bps=1000000"}
+        fast = {"APKDELTA_RATES": "bw_Bps=90000000,patch_Bps=1000000"}
         self.ok("--dry-run", env=fast)
         self.assertIn("patch not used", self.log)
         self.ok("--dry-run", "--delta", env=fast)
@@ -244,26 +244,11 @@ class ReleasePatch(base.Base):
         self.assertIn("mode      : patch", self.log)
         self.assertFalse(os.path.exists(self.state()))
 
-    def test_failed_patch_plans_a_range_delta(self):
-        import random
-        rnd = random.Random(4)
-        lib = rnd.randbytes(5_000_000)
-        make = lambda n: base.make_apk(os.path.join(self.tmp, n), [("a.dex", rnd.randbytes(200_000)), ("b.so", lib)],
-                                       self.cert)
-        self.v1, self.v2 = make("v1.apk"), make("v2.apk")
-        self.hub.add("v2", self.v2)
-        self.attach(data=os.urandom(50_000))
-        self.ok()
-        self.assertIn("the patch failed", self.log)
-        self.assertIn("mode      : range delta", self.log)
-        self.assertLess(self.hub.served, 600_000)
-        self.assertUpdated()
-        self.assertIn("release patch failed", self.read(self.state()).decode())
-
     def test_garbage_patch_falls_back(self):
         self.attach(data=os.urandom(50_000))
         self.ok()
         self.assertIn("unreadable patch", self.log)
+        self.assertIn("downloading in full", self.log)
         self.assertUpdated()
 
     def test_interrupted_patch_download_resumes(self):

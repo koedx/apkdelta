@@ -3,13 +3,13 @@
 
 Verbs (aliases):
   list    (l, ls)   [app ...]           configured apps: kind, source, installed build, cached tags; offline
-  check   (c)       [app ...]           installed vs target, full vs delta size; no prompts; exit 100 if any
+  check   (c)       [app ...]           installed vs target, full vs patch size; no prompts; exit 100 if any
   upgrade (u, up)   [app ...]           upgrade apps that have an update: a numbered menu (no names) or [y/N]
   install (i)       <app> [tag] | FILE  a given release, a first install, the latest, or a local .apkpatch(.age)
   anchor  (a)       <app> [url]         patches app: report the installed build to CI, which patches from it
 
-Each app (apps/<app>.toml) is updated one way: range deltas against GitHub release assets (apkdelta.py),
-or binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the path of each verified APK
+Each app (apps/<app>.toml) is updated one way: from GitHub release assets, by a patch the release carries or in
+full, or by binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the path of each verified APK
 (list: the app names; check: the names of apps with an update). Exit codes: 0 ok (also a declined prompt), 1 install failed,
 2 preflight or usage, 3 network, 4 verification, 100 check found an update, 130 interrupted. A batch
 reports the first failure's code. Design: docs/design.md.
@@ -46,7 +46,7 @@ class Job:
 
 
 def new_row(name):
-    """One app's line in the summary: sizes in bytes (None when not planned), via: delta, full, cached or patch."""
+    """One app's line in the summary: sizes in bytes (None when not planned), via: full, cached or patch."""
     return dict(app=name, status="unknown", installed="", latest="", transfer="", note="",
                 full=None, fetch=None, via="")
 
@@ -56,11 +56,11 @@ def show_installed(inst):
         f"base.apk {mb(inst['size'])}")
 
 
-# ---------------------------------------------------------------- release apps (range deltas, release patches)
+# ---------------------------------------------------------------- release apps (release patches)
 
 def plan_patch(a, rel, inst, adb, rates, remote, left, appdir):
     """The release's patch for the installed build when it beats a full download (or with --delta), else None.
-    Logs why. Uses no network: the patch is matched by name, so a range delta is planned only without one."""
+    Logs why. Uses no network: the patch is matched by name."""
     patch = ap.pick_release_patch(rel, inst, adb)
     if not patch:
         if rel["patches"]:
@@ -68,7 +68,7 @@ def plan_patch(a, rel, inst, adb, rates, remote, left, appdir):
         return None
     patch["token"] = remote.token
     log(f"  patch     : {clean(patch['name'])} ({mb(patch['size'])}) is made from the installed build")
-    worth, reason = ad.release_patch_verdict(patch["size"], rel["size"], left, rates.current(remote)[0])
+    worth, reason = ad.release_patch_verdict(patch["size"], rel["size"], left, rates.current()[0])
     if not worth and not a.delta:
         log(f"  verdict   : patch not used: {reason}")
         return None
@@ -85,13 +85,13 @@ def plan_patch(a, rel, inst, adb, rates, remote, left, appdir):
 
 def use_patch(rel, patch, final, inst, adb, rates, part, state):
     """Build the APK from its patch. False (failure recorded) when the patch cannot be used, so the caller
-    falls back; a network failure is raised, because a rerun resumes the patch."""
+    downloads in full; a network failure is raised, because a rerun resumes the patch."""
     try:
         ap.apply_release_patch(rel, patch, final, inst, adb, rates)
     except Fail as e:
         if e.code != 4 and not isinstance(e, SeedFail):
             raise
-        warn(f"the patch failed ({e}); falling back")
+        warn(f"the patch failed ({e}); downloading in full")
         state.record(rel["tag"], f"release patch failed: {e}")
         return False
     if part.have or part.note:
@@ -101,7 +101,7 @@ def use_patch(rel, patch, final, inst, adb, rates, part, state):
 
 
 
-def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
+def release_app(a, name, cfg, adb, rates, remotes, mode, tag=None):
     """Status of a release app and, for update/install, its planned Job. mode: check, update, install."""
     row = new_row(name)
     pkg = cfg["package"]
@@ -197,8 +197,8 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
     banner(f"Transfer plan {name}")
     first = not inst
     final = cached["path"] if cached else os.path.join(ad.tag_dir(appdir, rel["tag"]), rel["name"])
-    segs = remote = part = state = patch = None
-    certs, ctx = {}, {}
+    remote = part = state = patch = None
+    certs = {}
     if cached:
         row.update(transfer="cached", full=info["size"], fetch=0, via="cached")
         log("  mode      : cached: install needs no download")
@@ -210,9 +210,9 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
                 warn(f"cannot read the APK structure: {e}")
     else:
         size = rel["size"]
-        remote = ctx["remote"] = ad.Remote(rel["url"], token())
-        ctxs.append(ctx)
-        state = ad.DeltaState(appdir)
+        remote = ad.Remote(rel["url"], token())
+        remotes.append(remote)
+        state = ad.PatchState(appdir)
         part = ad.Partial(final, rel)
         if part.note:
             warn(part.note)
@@ -226,14 +226,24 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
                 f"({'below 1 GiB' if need < ad.GIB else f'{need / ad.GIB:.1f} GiB'})")
             if free < need:
                 raise Fail(f"not enough free space for {appdir}", 2)
-        new = None
-        if inst and not a.full and (a.delta or not state.failure()):
+        failed = state.failure()
+        if a.full:
+            why = "--full"
+        elif not inst:
+            why = "not installed" if known else "the installed build is unknown"
+        elif failed and not a.delta:
+            why = (f"a patch failed for this app on {clean(failed.get('utc'))} "
+                   f"({clean(failed.get('reason'))}); --delta retries")
+        else:
+            why = "no usable patch from the installed build"
             patch = plan_patch(a, rel, inst, adb, rates, remote, size - part.have, appdir)
-        if not patch:
-            segs, why, new = ad.decide(a, rel, remote, adb, inst and inst["path"], part, state, rates, ctx,
-                                       need_zip=first and mode != "check")
-        if first and new:
-            certs = ad.signer_certs(remote, *new)
+        if first and mode != "check":
+            try:
+                certs = ad.signer_certs(remote, *ad.parse_zip(remote, size))
+            except Fail as e:
+                if e.code == 3:          # network trouble, not a damaged APK
+                    raise
+                warn(f"cannot read the release APK's structure: {e}")
         if part.have:
             log(f"  resume    : {mb(part.have)} already in {part.path}")
         left = size - part.have
@@ -242,18 +252,8 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
             log("  mode      : patch")
             log(f"  download  : {mb(fetch)}, then a rebuild on this device from the installed APK")
             log(f"  bandwidth : {ad.savings(fetch, size)}")
-            log(f"  fallback  : range delta or full download (up to {mb(left)}), planned only if the patch fails")
+            log(f"  fallback  : full download of {mb(left)} if the patch fails")
             row.update(transfer=f"patch {mb(fetch)} of {mb(size)}", full=size, fetch=fetch, via="patch")
-        elif segs:
-            todo = ad.trim(segs, part.have)
-            copy = sum(e - s for k, s, e, _ in todo if k == "copy")
-            fetch = left - copy
-            log("  mode      : delta")
-            log(f"  from seed : {mb(copy)} in {sum(k == 'copy' for k, *_ in todo)} segment(s)")
-            log(f"  download  : {mb(fetch)} in {sum(k == 'fetch' for k, *_ in todo)} range request(s)")
-            log(f"  bandwidth : {ad.savings(fetch, size)}")
-            log(f"  fallback  : full download of up to {mb(size)} if the delta fails")
-            row.update(transfer=f"delta {mb(fetch)} of {mb(size)}", full=size, fetch=fetch, via="delta")
         else:
             fetch = left
             log(f"  mode      : full download ({why})")
@@ -279,13 +279,7 @@ def release_app(a, name, cfg, adb, rates, ctxs, mode, tag=None):
         if patch and use_patch(rel, patch, final, inst, adb, rates, part, state):
             pass
         elif not cached:
-            plan = segs
-            if patch:
-                plan, why, _ = ad.decide(a, rel, remote, adb, inst["path"], part, state, rates, ctx, retry=True)
-                log(f"  mode      : {'range delta' if plan else f'full download ({why})'}")
-            ad.transfer(rel, final, part, plan, ctx.get("seed"), remote, state)
-            if patch and not state.failure():       # a range delta that worked does not clear a patch failure
-                state.record(rel["tag"], "release patch failed")
+            ad.transfer(rel, final, part, remote)
             if first and certs:
                 src = ad.LocalFile(final)
                 if set(ad.signer_certs(src, *ad.parse_zip(src, src.size))) != set(certs):
@@ -424,7 +418,7 @@ def plannable(a, names, kinds=("release", "patch")):
     return False
 
 
-def survey(a, names, adb, rates, ctxs, mode, tag=None):
+def survey(a, names, adb, rates, remotes, mode, tag=None):
     """mode: check, upgrade or install."""
     """Check each app (and plan its job for update/install). Returns rows and jobs; a failing app becomes
     an error row and the others go on."""
@@ -438,7 +432,7 @@ def survey(a, names, adb, rates, ctxs, mode, tag=None):
                     raise Fail(f"{name} is updated only by staged patches; a tag does not apply", 2)
                 row, job = patch_app(a, name, cfg, adb, rates, mode)
             else:
-                row, job = release_app(a, name, cfg, adb, rates, ctxs, mode, tag)
+                row, job = release_app(a, name, cfg, adb, rates, remotes, mode, tag)
         except Fail as e:
             log(colored(f"  error: {e}", "31"))
             row, job = dict(new_row(name), status="error", transfer=str(e), code=e.code), None
@@ -561,7 +555,7 @@ def do_jobs(a, jobs, rows, question=None):
 
 # ---------------------------------------------------------------- verbs
 
-def cmd_list(a, rates, ctxs):
+def cmd_list(a, rates, remotes):
     """Configured apps and what is installed and cached. Uses no network (adb is the local device);
     a broken config is shown as a row, not fatal."""
     names = a.names or ad.list_apps(a.apps)
@@ -605,12 +599,12 @@ def cmd_list(a, rates, ctxs):
     return 2 if bad else 0
 
 
-def cmd_check(a, rates, ctxs):
+def cmd_check(a, rates, remotes):
     names = a.names or ad.list_apps(a.apps)
     if not names:
         log(f"no configured apps in {a.apps}")
         return 2
-    rows, _ = survey(a, names, find_adb(a), rates, ctxs, "check")
+    rows, _ = survey(a, names, find_adb(a), rates, remotes, "check")
     summary(rows)
     for r in rows:
         if r["status"] in UPDATES:
@@ -618,12 +612,12 @@ def cmd_check(a, rates, ctxs):
     return first_error(rows) or (100 if any(r["status"] in UPDATES for r in rows) else 0)
 
 
-def cmd_upgrade(a, rates, ctxs):
+def cmd_upgrade(a, rates, remotes):
     names = a.names or ad.list_apps(a.apps)
     if not names:
         log(f"no configured apps in {a.apps}")
         return 2
-    rows, jobs = survey(a, names, find_adb(a, plannable(a, names)), rates, ctxs, "upgrade")
+    rows, jobs = survey(a, names, find_adb(a, plannable(a, names)), rates, remotes, "upgrade")
     summary(rows)
     if not a.names:
         return do_jobs(a, jobs, rows)
@@ -638,7 +632,7 @@ def is_patch_file(arg):
     return "/" in arg or arg.endswith((".apkpatch", ".apkpatch.age"))
 
 
-def cmd_install(a, rates, ctxs):
+def cmd_install(a, rates, remotes):
     if is_patch_file(a.app):
         if a.tag or a.full or a.delta:
             raise Fail("a local patch file takes no tag, --full or --delta", 2)
@@ -646,13 +640,13 @@ def cmd_install(a, rates, ctxs):
     if a.seed_apk or a.no_anchor:
         raise Fail("--seed-apk and --no-anchor apply only to a local patch file", 2)
     need = not a.no_install and plannable(a, [a.app], ("release",))
-    rows, jobs = survey(a, [a.app], find_adb(a, need), rates, ctxs, "install", a.tag)
+    rows, jobs = survey(a, [a.app], find_adb(a, need), rates, remotes, "install", a.tag)
     if rows[0]["status"] == "error":
         return rows[0]["code"]
     return do_jobs(a, jobs, rows, jobs[0].question if jobs else "")
 
 
-def cmd_anchor(a, rates, ctxs):
+def cmd_anchor(a, rates, remotes):
     cfg = ad.load_config(a.apps, a.app)
     if cfg["kind"] != "patch":
         raise Fail(f"{a.app} is not a patches app; only those have an anchor", 2)
@@ -720,9 +714,9 @@ def top_parser():
                         help=argparse.SUPPRESS)
     how = argparse.ArgumentParser(add_help=False)
     g = how.add_mutually_exclusive_group()
-    g.add_argument("--full", action="store_true", help="full download, no delta")
+    g.add_argument("--full", action="store_true", help="full download, no patch")
     g.add_argument("--delta", action="store_true",
-                   help="use a delta even when the cost model prefers a full download, or after a recorded failure")
+                   help="use a patch even when a full download looks cheaper, or after a recorded failure")
     act = argparse.ArgumentParser(add_help=False)
     act.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     act.add_argument("--no-install", action="store_true", help="download (and rebuild) and verify only")
@@ -733,7 +727,7 @@ def top_parser():
                          help="don't open the app after installing")
 
     top = argparse.ArgumentParser(prog="apd", description="Check, upgrade and install APKs over a constrained "
-                                  "connection (range deltas or binary patches).")
+                                  "connection (binary patches, resumable downloads).")
     top.add_argument("--version", action="version", version=f"apd {APP_VERSION} ({REVISION_DATE})")
     sub = top.add_subparsers(dest="verb", required=True, metavar="verb")
 
@@ -744,7 +738,7 @@ def top_parser():
 
     p = verb("list", [common], "configured apps: kind, source, installed build, cached tags; offline")
     p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
-    p = verb("check", [common, how], "installed vs target, full vs delta size; no prompts; exit 100 if updates")
+    p = verb("check", [common, how], "installed vs target, full vs patch size; no prompts; exit 100 if updates")
     p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps")
     p = verb("upgrade", [common, how, act], "upgrade apps with an update: numbered menu, or [y/N] for named apps")
     p.add_argument("names", nargs="*", metavar="app", help="default: all configured apps, chosen from a menu")
@@ -773,12 +767,12 @@ def main(argv=None):
     try:
         a = parse_args(argv)
         log(colored(f"apd {APP_VERSION} ({REVISION_DATE})  {a.cmd}  started {ad.utcnow()}", "1"))
-        rates, ctxs = ad.Rates(a.dir), []
+        rates, remotes = ad.Rates(a.dir), []
         try:
-            return VERBS[a.cmd](a, rates, ctxs)
+            return VERBS[a.cmd](a, rates, remotes)
         finally:
-            for ctx in ctxs:
-                rates.learn(ctx.get("remote"), ctx.get("seed"))
+            for remote in remotes:
+                rates.learn(remote)
     except Fail as e:
         log(colored(f"\nERROR: {e}", "31"))
         return e.code

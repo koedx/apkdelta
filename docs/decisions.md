@@ -231,3 +231,10 @@ Supersedes: one patch from the anchor (2026-12-08T06:20Z, 2026-12-23T11:32Z); th
 What: A staged patch opens the installed base.apk itself where it can, as release patches do since 0.11.0; over adb stays the fallback. The stored rebuild speed is forgotten once (`rates.json` format 3), because it was measured the slow way.
 Why: The user asked why a Firefox rebuild takes 21 minutes (2026-12-30). Nearly all of it was the start of 8,093 adb calls (status.md). Approved with "lgtm", 2026-12-30.
 Supersedes: reading the seed over adb only (2026-12-08T06:20Z).
+
+## 2026-12-30T10:05Z — No range delta any more: patch or full download (apd 0.14.0)
+What: apd no longer compares the installed APK with the release and fetches the changed entries. An update is the release's patch, or the full APK. Gone: planning, coalescing, assembly from two sources, and the adb read speed, adb call and round-trip rates. Kept: resuming with Range, the certificate read by range before a first install, reading the installed APK for patches, the memory of a failed patch. A partial file of an older apd is still resumed.
+Why: The user asked whether it earns its complexity (2026-12-30). Over the 17 updates between all kept builds of amvc, tbdm and InExact it saved nothing worth having in 14, and in the other three the patch was a sixth of its size or less; every newer build had patches (status.md). Approved with "lgtm", 2026-12-30.
+Price: an installed build without a fitting patch means a full download, and an app whose releases carry no patches always downloads in full. None is configured.
+SoftFog Core: drops its counterpart too (core 0.11.0).
+Supersedes: the range-delta engine (the project's first design, 2026-11-29) and its cost model (0.4.0); "A range delta is planned only without a usable patch" (2026-12-23T11:32Z).

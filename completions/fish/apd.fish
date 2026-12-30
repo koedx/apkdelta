@@ -81,7 +81,7 @@ complete -c apd -f
 
 # verbs (aliases work too but are not offered)
 complete -c apd -n __fish_use_subcommand -a list -d 'Configured apps: kind, source, installed build, cached tags'
-complete -c apd -n __fish_use_subcommand -a check -d 'Installed vs target, full vs delta size; exit 100 if updates'
+complete -c apd -n __fish_use_subcommand -a check -d 'Installed vs target, full vs patch size; exit 100 if updates'
 complete -c apd -n __fish_use_subcommand -a upgrade -d 'Upgrade apps with an update (menu, or [y/N] for named apps)'
 complete -c apd -n __fish_use_subcommand -a install -d 'A release, a first install, or a local patch file'
 complete -c apd -n __fish_use_subcommand -a anchor -d 'Patches app: report the installed build to CI'
@@ -100,8 +100,8 @@ complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l serial -
 complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l dir -x -a '(__fish_complete_directories)' -d 'Cache root'
 complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l apps -x -a '(__fish_complete_directories)' -d 'Config directory'
 complete -c apd -n '__apd_verb_is list check upgrade install anchor' -l identity -r -F -d 'age identity file'
-complete -c apd -n '__apd_verb_is check upgrade install' -l full -d 'Full download, no delta'
-complete -c apd -n '__apd_verb_is check upgrade install' -l delta -d 'Delta even when a full download looks cheaper'
+complete -c apd -n '__apd_verb_is check upgrade install' -l full -d 'Full download, no patch'
+complete -c apd -n '__apd_verb_is check upgrade install' -l delta -d 'Patch even when a full download looks cheaper'
 complete -c apd -n '__apd_verb_is upgrade install' -l dry-run -d 'Show the plan and stop'
 complete -c apd -n '__apd_verb_is upgrade install' -l no-install -d 'Download (and rebuild) and verify only'
 complete -c apd -n '__apd_verb_is upgrade install' -l open -d 'Open the app after installing'

@@ -13,8 +13,8 @@ import apd  # noqa: E402
 ad = apd.ad
 
 PKG = "com.example.app"
-# Flow tests pin the cost model to a slow link so the loopback server never flips a delta to full.
-SLOW_LINK = "rtt_s=1,bw_Bps=200000,seed_Bps=20000000,spawn_s=0.3"
+# Flow tests pin the cost model to a slow link so the loopback server never flips a patch to full.
+SLOW_LINK = "bw_Bps=200000"
 
 FAKE_ADB = r'''#!/usr/bin/env python3
 import os, re, subprocess, sys
@@ -335,11 +335,11 @@ class Base(unittest.TestCase):
 
 
 class Flows(Base):
-    def test_delta_update(self):
+    def test_full_update(self):
         self.ok()
         self.assertEqual(self.read(self.final), self.v2)
-        self.assertIn("mode      : delta", self.log)
-        self.assertLess(self.hub.served, len(self.v2) // 4)
+        self.assertIn("mode      : full download (no usable patch", self.log)
+        self.assertEqual(self.hub.served, len(self.v2) + 1, self.log)     # +1: redirect probe byte
         self.assertEqual(self.installs(), [f"emulator-5554 -r {self.final}"])
         self.assertEqual(self.out.strip(), self.final)
         self.assertNotIn("Signing certificate", self.log)
@@ -686,7 +686,7 @@ class Private(Base):
         self.hub.token = "tok123"
         self.config(private=True)
 
-    def test_delta_update_with_token(self):
+    def test_update_with_token(self):
         self.ok("v2", env={"GH_TOKEN": "tok123"})
         self.assertEqual(self.read(self.final), self.v2)
         self.assertEqual(len(self.installs()), 1)
@@ -730,29 +730,10 @@ class Private(Base):
 
 
 class Resume(Base):
-    def test_interrupted_delta_resumes(self):
-        self.hub.cut_after = 600_000
-        self.assertEqual(self.go(), 3, self.log)
-        have = os.path.getsize(self.final + ".part")
-        self.assertGreater(have, 0)
-        self.assertFalse(os.path.exists(self.state()), "a network failure is not a delta failure")
-        self.hub.cut_after, self.hub.served = None, 0
-        self.ok()
-        self.assertIn("resuming", self.log)
-        self.assertIn("mode      : delta", self.log)
-        self.assertLess(self.hub.served, 1_100_000 - have + 200_000)
-        self.assertEqual(self.read(self.final), self.v2)
-
-    def test_resume_inside_a_copy_segment(self):
-        cut = 3_000_000
-        self.make_part(self.v2[:cut], seed=True)
-        self.ok()
-        self.assertEqual(self.read(self.final), self.v2)
-        self.assertNotIn("fallback) =====", self.log)
-
     def test_interrupted_full_download_resumes(self):
         self.hub.cut_after = 3_000_000
         self.assertEqual(self.go("--full"), 3)
+        self.assertFalse(os.path.exists(self.state()), "a network failure is not a patch failure")
         have = os.path.getsize(self.final + ".part")
         self.hub.cut_after, self.hub.served = None, 0
         self.ok("--full")
@@ -787,11 +768,11 @@ class Resume(Base):
             self.assertFalse(os.path.exists(self.final))
         self.assertEqual(self.installs(), [])
 
-    def test_bad_seeded_partial_counts_against_delta(self):
-        self.make_part(bytes(len(self.v2)), seed=True)
+    def test_partial_of_an_older_apd_resumes(self):
+        self.make_part(self.v2[:3_000_000], seed=True)        # up to 0.13 a partial could hold bytes of the old APK
         self.ok()
-        self.assertEqual(self.read(self.final), self.v2, self.log)
-        self.assertTrue(os.path.exists(self.state()))
+        self.assertIn("resuming", self.log)
+        self.assertEqual(self.read(self.final), self.v2)
 
     def test_stale_partials_are_overwritten(self):
         os.makedirs(os.path.dirname(self.final))
@@ -802,91 +783,18 @@ class Resume(Base):
         self.assertEqual(self.read(self.final), self.v2)
 
 
-class DeltaFailures(Base):
-    def test_seed_failure_mid_assembly(self):
-        self.ok(env={"FAKE_TRUNCATE_OVER": "1000000"})
-        self.assertEqual(self.read(self.final), self.v2, self.log)
-        self.assertIn("falling back to a full download", self.log)
-        self.assertNotIn("downloading from byte 0", self.log)
-        self.assertTrue(os.path.exists(self.state()))
-        os.remove(self.final)
-        self.ok("--dry-run")
-        self.assertIn("mode      : full download (a delta failed", self.log)
-        self.ok("--delta")
-        self.assertIn("mode      : delta", self.log)
-        self.assertFalse(os.path.exists(self.state()))
-
-    def test_corrupt_seed_falls_back_and_is_remembered(self):
-        bad = bytearray(self.v1)
-        bad[3_000_000] ^= 1                                  # content differs, zip metadata does not
-        path = os.path.join(self.tmp, "bad.apk")
-        with open(path, "wb") as f:
-            f.write(bad)
-        self.ok(env={"FAKE_INSTALLED": path})
-        self.assertIn("Full download from byte 0 (fallback)", self.log)
-        self.assertEqual(self.read(self.final), self.v2)
-        self.assertTrue(os.path.exists(self.state()))
-
-    def test_unusable_seed_is_not_a_recorded_failure(self):
-        path = os.path.join(self.tmp, "nozip")
-        with open(path, "wb") as f:
-            f.write(b"0" * 1000)
-        self.ok(env={"FAKE_INSTALLED": path})
-        self.assertIn("mode      : full download (no zip", self.log)
-        self.assertFalse(os.path.exists(self.state()))
-
-
-R = dict(rtt_s=1.0, bw_Bps=200e3, seed_Bps=20e6, spawn_s=0.3, rebuild_Bps=5e6)
-FAST = dict(R, rtt_s=0.5, bw_Bps=10e6)
+R = dict(bw_Bps=200e3, rebuild_Bps=5e6, patch_Bps=7e6)
 KB, MB = 1000, 1_000_000
 
 
 class CostModel(unittest.TestCase):
-    def test_small_copy_between_fetches_is_fetched(self):
-        segs = [("fetch", 0, 10 * KB, None), ("copy", 10 * KB, 90 * KB, 0), ("fetch", 90 * KB, 100 * KB, None),
-                ("copy", 100 * KB, 5 * MB, 50 * KB), ("fetch", 5 * MB, 5 * MB + KB, None)]
-        out, n, nbytes = ad.coalesce(segs, R)
-        self.assertEqual((n, nbytes), (1, 80 * KB))      # 80 kB x2 at 200 kB/s = 0.8 s < 1 s round trip + 0.3 s
-        self.assertEqual(out[0], ("fetch", 0, 100 * KB, None))
-        self.assertEqual(out[1][0], "copy")
-
-    def test_big_copy_is_kept(self):
-        segs = [("fetch", 0, KB, None), ("copy", KB, 2 * MB, 0), ("fetch", 2 * MB, 2 * MB + KB, None)]
-        self.assertEqual(ad.coalesce(segs, R)[1], 0)
-
-    def test_edge_copy_only_saves_an_adb_call(self):
-        # 40 kB at the end: fetching costs 0.4 s of weighted link time and no extra request, a copy 0.3 s
-        segs = [("copy", 0, 5 * MB, 0), ("fetch", 5 * MB, 5 * MB + KB, None), ("copy", 5 * MB + KB, 5 * MB + 41 * KB, 9)]
-        self.assertEqual(ad.coalesce(segs, R)[1], 0)
-        self.assertEqual(ad.coalesce(segs, dict(R, spawn_s=1.0))[1], 1)
-
-    def test_verdict_slow_link_takes_the_delta(self):
-        todo = [("fetch", 0, MB, None), ("copy", MB, 8 * MB, 0), ("fetch", 8 * MB, 8 * MB + KB, None)]
-        worth, why = ad.verdict(todo, R)
-        self.assertTrue(worth, why)
-
-    def test_verdict_many_requests_for_little_saving_goes_full(self):
-        todo, pos = [], 0
-        for _ in range(12):                               # 12 copies of 300 kB between 13 fetches of 2 MB
-            todo += [("fetch", pos, pos + 2 * MB, None), ("copy", pos + 2 * MB, pos + 2 * MB + 300 * KB, 0)]
-            pos += 2 * MB + 300 * KB
-        todo.append(("fetch", pos, pos + 2 * MB, None))
-        worth, why = ad.verdict(todo, FAST)
-        self.assertFalse(worth, why)
-        self.assertTrue(ad.verdict(todo, R)[0])               # on the slow link the 3.6 MB are worth it
-
-    def test_minimum_saving_is_absolute(self):
-        todo = [("fetch", 0, 95 * MB, None), ("copy", 95 * MB, 100 * MB, 0)]
-        self.assertTrue(ad.verdict(todo, R)[0])               # 5 MB count, although they are only 5%
-        todo = [("fetch", 0, MB, None), ("copy", MB, MB + 900 * KB, 0)]
-        worth, why = ad.verdict(todo, R)
-        self.assertFalse(worth)                               # 47%, but under 1 MB
-        self.assertIn("save less than 1.0 MB", why)
-        self.assertFalse(ad.release_patch_verdict(4 * MB, 5 * MB, 4900 * KB, dict(R, patch_Bps=7e6))[0])
-        self.assertTrue(ad.release_patch_verdict(3 * MB, 5 * MB, 5 * MB, dict(R, patch_Bps=7e6))[0])
-
-    def test_nothing_left_is_worth_it(self):
-        self.assertTrue(ad.verdict([], R)[0])
+    def test_release_patch_verdict(self):
+        ok = lambda *a, **k: ad.release_patch_verdict(*a, dict(R, **k))[0]
+        self.assertTrue(ok(3 * MB, 5 * MB, 5 * MB))
+        self.assertFalse(ok(4 * MB, 5 * MB, 4900 * KB))        # what is left counts: under 1 MB saved
+        self.assertTrue(ok(140 * MB, 151 * MB, 151 * MB))      # 11 MB count, although they are only 7%
+        self.assertFalse(ok(3 * MB, 5 * MB, 5 * MB, bw_Bps=100e6))
+        self.assertIn("save less than 1.0 MB", ad.release_patch_verdict(4 * MB, 5 * MB, 4900 * KB, R)[1])
 
     def test_patch_verdict(self):
         self.assertTrue(ad.patch_verdict(62 * MB, 137 * MB, R)[0])
@@ -938,54 +846,33 @@ class RatesFile(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
 
     def fake(self, **kw):
-        return type("X", (), dict(dict(ttfb=[], body=[], spawns=[]), **kw))()
+        return type("X", (), dict(dict(body=[]), **kw))()
 
     def test_defaults_then_learned_average(self):
         with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
             r = ad.Rates(self.tmp)
             self.assertEqual(r.current()[0]["bw_Bps"], 200e3)
-            r.learn(self.fake(ttfb=[0.5, 0.7, 0.6], body=[(1_000_000, 2.0), (100, 1.0)]))
+            r.learn(self.fake(body=[(1_000_000, 2.0), (100, 1.0)]))
             r2 = ad.Rates(self.tmp)
             self.assertEqual(r2.data["bw_Bps"], 500e3)           # first sample stored as is; small body ignored
-            self.assertAlmostEqual(r2.data["rtt_s"], 0.6)
             r2.learn(self.fake(body=[(1_000_000, 1.0)]))
             self.assertEqual(ad.Rates(self.tmp).data["bw_Bps"], 500e3 + 0.25 * 500e3)
             self.assertIn("utc", ad.read_json(os.path.join(self.tmp, "rates.json")))
 
-    def test_this_run_round_trip_beats_stored(self):
-        with mock.patch.dict(os.environ, {"APKDELTA_RATES": ""}):
-            r, src = ad.Rates(self.tmp).current(self.fake(ttfb=[0.2, 0.4]))
-            self.assertAlmostEqual(r["rtt_s"], 0.3)
-            self.assertEqual(src["rtt_s"], "this run")
-
     def test_pinned_values_win_and_are_not_learned(self):
         with mock.patch.dict(os.environ, {"APKDELTA_RATES": "bw_Bps=1e6,bogus=3"}):
             r = ad.Rates(self.tmp)
-            r.learn(self.fake(ttfb=[0.2, 0.4], body=[(1_000_000, 1.0)]))
-            self.assertEqual(r.current(self.fake(ttfb=[9, 9]))[0]["bw_Bps"], 1e6)
+            r.learn(self.fake(body=[(1_000_000, 1.0)]))
+            self.assertEqual(r.current()[0]["bw_Bps"], 1e6)
             self.assertNotIn("bw_Bps", ad.read_json(os.path.join(self.tmp, "rates.json")))
 
 
 class Gate(Base):
-    def test_fast_link_small_saving_downloads_full(self):
-        # at 10 MB/s the 7 MB seed copy costs more (adb call + read) than fetching it in the merged range
-        fast = "rtt_s=1,bw_Bps=10000000,seed_Bps=2000000,spawn_s=0.3"
-        self.ok(env={"APKDELTA_RATES": fast})
-        self.assertIn("mode      : full download (delta not worth it", self.log)
-        self.assertEqual(self.read(self.final), self.v2)
-
-    def test_delta_flag_forces_the_delta(self):
-        fast = "rtt_s=1,bw_Bps=10000000,seed_Bps=2000000,spawn_s=0.3"
-        self.ok("--delta", env={"APKDELTA_RATES": fast})
-        self.assertIn("--delta forces the delta", self.log)
-        self.assertIn("mode      : delta", self.log)
-        self.assertEqual(self.read(self.final), self.v2)
-
     def test_run_stores_measured_rates(self):
-        self.ok(env={"APKDELTA_RATES": "rtt_s=1,seed_Bps=20000000,spawn_s=0.3"})
+        self.ok(env={"APKDELTA_RATES": "patch_Bps=7e6"})
         saved = ad.read_json(os.path.join(self.cache, "rates.json"))
         self.assertIn("bw_Bps", saved)
-        self.assertNotIn("rtt_s", saved)         # pinned
+        self.assertNotIn("patch_Bps", saved)     # pinned
 
 
 class SeedReads(Base):
@@ -1001,7 +888,7 @@ class SeedReads(Base):
             with self.assertRaises(ad.SeedFail):
                 seed.read(len(self.v1) - 5, 6)          # past the end: short, not padded
 
-    def test_format_1_rates_drop_the_adb_call_time(self):
+    def test_older_rates_files_lose_what_no_longer_holds(self):
         os.makedirs(self.cache)
         with open(os.path.join(self.cache, "rates.json"), "w") as f:
             json.dump({"spawn_s": 0.93, "rebuild_Bps": 108000, "bw_Bps": 300000, "format": 2}, f)
@@ -1028,13 +915,12 @@ class Check(Base):
             self.hub.add(tag, b"p" * n, name=f"{tag}.apkpatch.age")
             self.hub.releases[-1]["body"] = f"Patch for testing\ntarget-size: {full}\n"
 
-    def test_update_found_names_installed_release_and_plans_delta(self):
+    def test_update_found_names_installed_release(self):
         self.assertEqual(self.check("ex"), 100, self.log)
         self.assertEqual(self.out, "ex\n")
         self.assertIn("installed = release v1 (1 release behind)", self.log)
         self.assertIn("status    : update available", self.log)
-        self.assertIn("mode      : delta", self.log)
-        self.assertRegex(self.log, r"ex\s+update\s+1\.0 \(v1\)\s+v2\s+8\.0 MB\s+[\d.]+ MB\s+\d+%\s+delta")
+        self.assertRegex(self.log, r"ex\s+update\s+1\.0 \(v1\)\s+v2\s+8\.0 MB\s+8\.0 MB\s+0%\s+full")
         self.assertFalse(os.path.exists(self.final))           # nothing downloaded or written
         self.assertFalse(os.path.exists(self.final + ".part"))
         self.assertEqual(self.installs(), [])
@@ -1076,11 +962,11 @@ class Check(Base):
         self.assertIn("cached: install needs no download", self.log)
         self.assertEqual(self.hub.served, served)
 
-    def test_recorded_delta_failure_shows_full(self):
+    def test_recorded_patch_failure_shows_full(self):
         os.makedirs(os.path.dirname(self.state()))
         ad.write_json(self.state(), {"delta_failed": {"utc": "2026-01-01T00:00:00Z", "tag": "v2", "reason": "x"}})
         self.assertEqual(self.check("ex"), 100, self.log)
-        self.assertIn("a delta failed for this app", self.log)
+        self.assertIn("a patch failed for this app", self.log)
         self.assertRegex(self.log, r"ex\s+update\s+1\.0 \(v1\)\s+v2\s+8\.0 MB\s+8\.0 MB\s+0%\s+full")
 
     def test_error_wins_over_updates_and_others_still_report(self):

@@ -147,3 +147,22 @@ apd 0.13.0, network failures by kind (the user's stated preference, dotfiles inb
 - Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
 - Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.
 - Local check without traffic: a UDP `connect()` to a public address sends nothing and fails at once without a route. UNVERIFIED on the tablet, where a VPN-style proxy (SocksDroid) can keep a route up while Bluetooth is down.
+
+## Patch size against age of the base, measured 2026-12-30T06:14Z (Claude workspace)
+Firefox Nightly armeabi-v7a, today's staged-patch format (zstd -22), before encryption; target 2026-12-29T09 (versionCode 2016204880, 137.9 MB). The 23-day value is from the workflow run of 2026-12-29.
+
+| Base is older by | 12 h | 1 day | 2 days | 4 days | 7 days | 14 days | 23 days |
+|---|---|---|---|---|---|---|---|
+| Direct patch | 15.9 MB | 24.8 MB | 25.1 MB | 24.4 MB | 27.7 MB | 33.6 MB | 38.2 MB |
+
+- Chain of daily patches over the same 4 days: 17.0 + 22.7 + 21.8 + 24.8 = 86.2 MB, against 24.4 MB direct.
+- Fenix versionCodes rise by 8 per hour of build time: 8 builds checked, each within an hour of its archive directory name. An installed versionCode is enough to find the archive build; its SHA-256 then proves it.
+- Each patch took 150 to 221 s with two running at once on 2 cores.
+
+## Proposed 2026-12-30T06:14Z, waiting for the user
+Staged patches without a required anchor:
+- CI makes direct patches to the newest build from each of the last 14 daily targets, and from the last reported build whatever its age. apd picks by the installed build, as it does for release patches.
+- The anchor becomes a hint. Not recording it after an install (offline, a failed `gh variable set`) no longer blocks the next update. Today it does: apd sees the mismatch, but `apd anchor` needs the archive URL typed by hand.
+- For an installed build outside the window, apd asks the workflow for a patch from that versionCode; CI finds the build in Mozilla's archive.
+- The 90% limit gives way to a minimum saving in MB (suggested: 1 MB) beside the time estimate.
+- Not proposed: chains or trees of patches (table above), or a request and acknowledgement log.

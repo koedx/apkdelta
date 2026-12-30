@@ -1,4 +1,4 @@
-# Status — 2026-12-30T09:27Z
+# Status — 2026-12-30T09:36Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
@@ -165,3 +165,21 @@ Firefox Nightly armeabi-v7a, today's staged-patch format (zstd -22), before encr
 - Chain of daily patches over the same 4 days: 17.0 + 22.7 + 21.8 + 24.8 = 86.2 MB, against 24.4 MB direct.
 - Fenix versionCodes rise by 8 per hour of build time: 8 builds checked, each within an hour of its archive directory name. An installed versionCode is enough to find the archive build; its SHA-256 then proves it.
 - Each patch took 150 to 221 s with two running at once on 2 cores.
+
+## Range delta against release patch, every kept build, measured 2026-12-30T09:36Z
+From each build to the next one kept, unchanged entries of 64 KiB or more taken from the old APK:
+
+| App | Updates | Range delta saves | Patches of the newer build |
+|---|---|---|---|
+| amvc | 4 | 68% three times, 1% once | 0.02 to 0.56 of 9.9 MB |
+| tbdm | 9 | 0 to 3% | 0.02 to 0.98 of 5.4 MB |
+| InExact | 4 | 0% | 0.26 to 0.51 of 5.1 MB |
+
+All 17 newer builds carry patches. Filen run 8 → run 9: 3% (above).
+
+## Proposed 2026-12-30T09:36Z, waiting for the user
+Drop the range delta in apd and in SoftFog Core: a patch, else the full APK.
+- Goes: planning, coalescing, its part of the cost model, assembly from two sources, the seed-speed rates.
+- Stays: resuming downloads with Range, the certificate shown before a first install, reading the installed APK for patches (Firefox and release patches), the memory of a failed patch.
+- Price: an update without a fitting patch is a full download. An app without patches of its own (none configured) would lose its only saving.
+- Before the network work (apd 0.14.0 above), which then has fewer transfers to cover.

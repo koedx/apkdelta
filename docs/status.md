@@ -1,4 +1,4 @@
-# Status — 2026-12-30T08:46Z
+# Status — 2026-12-30T09:27Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
@@ -6,6 +6,7 @@
 - apd 0.11.1 on the tablet: planning without the range delta when a patch fits, and planning one after a patch has failed (local tests only). Peak memory of a rebuild there (47 MB in the workspace).
 - Firefox patches on the tablet: download, decrypting with a post-quantum key, rebuild and install of the staged patch.
 - Range-delta seed reads could open base.apk directly too, saving the adb calls. Not done.
+- Staged-patch rebuilds read every unchanged or small entry with two adb calls: 8,093 calls for Firefox 2016200560 → 2016204880 (counted 2026-12-30 UTC). At 0.11 to 0.16 s a call that is about 15 to 22 min, the whole measured rebuild time; the same rebuild from a local file takes 12 s in the workspace. Reading base.apk directly, as release patches do, should leave a few minutes at most on the tablet (an estimate). Proposed, not done.
 - A SoftFog app resuming a paused download after an apd install (its "ready" answer was seen from tbdm 0.7.34, test 17, with no download running).
 - apd 0.7.0 on the tablet (local tests only): the `upgrade` menu and the `check` table in a narrow tmux pane (long tags widen it).
 - apd 0.6.1's progress line on the tablet (local pty test only): a redraw each second, ETA counting down, a stall shown as falling speed.
@@ -17,7 +18,6 @@
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
 - apd 0.13.0 on the tablet: a Firefox upgrade and asking CI for a patch (test 12); and the new fenix-nightly.yml on GitHub: run time and memory with 4 patches at once.
-- Reopening after install without `monkey` (apd 0.12.3, local tests and Android 10 source only): `query-activities` and `am start` over loopback adb open the app again and leave auto-rotate as it was (test 11).
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
 - Delta savings for publishers other than koedx/filen-apk-armv7.
@@ -26,7 +26,7 @@
 ## Verified on the tablet
 | Test | Result | Time |
 |---|---|---|
-| 19 `apd install tbdm --open` (0.13.0, 0.7.38 → 0.7.41 by release patch, 5 releases behind): 0.9 MB for 5.5 MB, rebuilt in 0.8 s, SHA-256 OK, installed in 0:04, reopened with `am start`. `apd check`: Firefox still 2016200560, patch to 2016204880 found (38.3 MB); rebuild speed measured at an earlier Firefox rebuild 108 kB/s, so about 21 min for 137.9 MB. Auto-rotate not read: the test's bare `adb shell` failed with two adb connections open | pass, auto-rotate open | 2026-12-30T08:44Z |
+| 19 `apd install tbdm --open` (0.13.0, 0.7.38 → 0.7.41 by release patch, 5 releases behind): 0.9 MB for 5.5 MB, rebuilt in 0.8 s, SHA-256 OK, installed in 0:04, reopened with `am start`. `apd check`: Firefox still 2016200560, patch to 2016204880 found (38.3 MB); rebuild speed measured at an earlier Firefox rebuild 108 kB/s, so about 21 min for 137.9 MB. Auto-rotate was still off when read at 2026-12-30T09:17Z | pass | 2026-12-30T08:44Z |
 | 18 `apd upgrade tbdm` with USB debugging just switched off (0.12.1): the leftover "offline" connection was reset, then the cause named; guidance readable before the question; adb came back as localhost:5555, `am start` over adb brought Termux to the front and the run went on (up to date, nothing to do). The scroll hint had no effect, which led to 0.12.2 | pass | 2026-12-24T08:23Z |
 | 17 `apd upgrade tbdm` with USB debugging off (0.12.0, run 219 → run 220): cause named (port 5555 set, adbd not running, adb answered "Connection refused"), Termux's `am` opened Developer options, the wait saw emulator-5554 come back and the same run went on; release patch of 0.1 MB for 5.4 MB, rebuilt in 0.5 s, SHA-256 OK, prepare broadcast answered "ready", `adb install -r` 0:03. The guidance printed after the question was covered by the settings screen, which led to 0.12.1 | pass | 2026-12-24T07:59Z |
 | 16 `apd upgrade filen --open` (0.11.0, run 8 → run 9 by release patch): free-space preflight, patch matched by the installed SHA-256 and chosen, 15.2 MB at about 0.11 MB/s, base.apk read directly, rebuilt in 21.6 s (7.0 MB/s), SHA-256 OK, `adb install -r` 0:41, versionName 4.0.21, armeabi-v7a, opened by `--open`, process alive 20 s later; cleanup prompt removed runs 6 and 8 (308.7 MB) | pass | 2026-12-23T11:14Z |

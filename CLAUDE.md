@@ -3,7 +3,7 @@
 Principles and invariants only. The spec is `docs/`: read `docs/index.md`, then `docs/status.md`, each session.
 
 ## Global rules
-The user's global workflow is canonical in koedx/dotfiles `docs/workflow/` and applies here. Claude's memory holds a condensed copy: `/preferences.md`, plus `/rules/apps.md` before app work. If that memory isn't visible in this session, read `docs/workflow/` from the dotfiles repo before starting. This file holds only apkdelta's own rules; never restate global ones here.
+The user's global workflow is canonical in koedx/dotfiles `docs/workflow/` and applies here. Claude's memory holds a condensed copy: `/preferences.md`, plus the `/rules/*.md` modules it names, each read before that kind of work. If that memory isn't visible in this session, read `docs/workflow/` from the dotfiles repo before starting. This file holds only apkdelta's own rules; never restate global ones here.
 - Candidates for the global rules or reference files (a new preference, glossary, wordlist or proper-name entry): when the user agrees, attach koedx/dotfiles and commit one fragment, `docs/inbox/apkdelta-<UTC timestamp>.md`, to `main` (format in `docs/inbox/README.md`), editing nothing else.
 
 ## apkdelta

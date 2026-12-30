@@ -15,12 +15,12 @@ try:
 except ImportError:  # pragma: no cover
     sys.exit("apkdelta needs Python 3.11 or newer (tomllib)")
 
-APP_VERSION = "0.12.3"
-REVISION_DATE = "2026-12-28 UTC"
+APP_VERSION = "0.13.0"
+REVISION_DATE = "2026-12-30 UTC"
 
 MIN_COPY = 64 * 1024        # copy segments smaller than this are fetched instead
 LINK_WEIGHT = 2.0           # a second of downloading counts this much: the link is shared, others wait too
-MAX_DELTA_PCT = 90          # a delta must fetch at most this share of the bytes still needed
+MIN_SAVED = 1_000_000       # a delta or patch must save at least this many bytes
 RATE_DEFAULTS = {           # used until measured; slow-link guesses, so an unknown link leans to delta
     "rtt_s": 1.0,           # one range request's setup and time to first byte
     "bw_Bps": 200e3,        # download speed
@@ -918,13 +918,12 @@ def coalesce(segs, r, w=LINK_WEIGHT):
     return segs, n, nbytes
 
 
-def verdict(todo, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+def verdict(todo, r, w=LINK_WEIGHT, min_saved=MIN_SAVED):
     """(worth, reason) for a trimmed delta plan against one full download of the same bytes."""
     left = sum(e - s for _, s, e, _ in todo)
     fetch = sum(e - s for k, s, e, _ in todo if k == "fetch")
     if not left:
         return True, "nothing left to fetch"
-    pct = 100.0 * fetch / left
     saved = left - fetch
     benefit = w * saved / r["bw_Bps"]
     overhead = cost(todo, r, w) - (r["rtt_s"] + w * fetch / r["bw_Bps"])
@@ -932,35 +931,33 @@ def verdict(todo, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
     nc = len(todo) - nf
     detail = (f"saves {mb(saved)}, ~{benefit:.0f} s of shared-link time (x{w:g}), for ~{overhead:.0f} s of "
               f"{nf} range request(s) and {nc} adb read(s)")
-    if pct > max_pct:
-        return False, f"it would still fetch {pct:.0f}% of the bytes (limit {max_pct}%); {detail}"
+    if saved < min_saved:
+        return False, f"it would save less than {mb(min_saved)}; {detail}"
     if benefit <= overhead:
         return False, detail
     return True, detail
 
 
-def release_patch_verdict(patch, full, left, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+def release_patch_verdict(patch, full, left, r, w=LINK_WEIGHT, min_saved=MIN_SAVED):
     """(worth, reason) for a release patch against a full download of the `left` bytes. Range deltas are not
     compared: a patch fetches less than one even when they are at their best (docs/status.md)."""
-    pct = 100.0 * patch / left if left else 100.0
     mine = r["rtt_s"] + w * patch / r["bw_Bps"] + full / r["patch_Bps"]
     other = r["rtt_s"] + w * left / r["bw_Bps"]
     detail = (f"{mb(patch)} to fetch and ~{full / r['patch_Bps']:.0f} s of rebuilding, against {mb(left)} "
               f"by full download")
-    if pct > max_pct:
-        return False, f"the patch is {pct:.0f}% of the bytes still needed (limit {max_pct}%); {detail}"
+    if left - patch < min_saved:
+        return False, f"the patch would save less than {mb(min_saved)}; {detail}"
     return mine < other, detail
 
 
-def patch_verdict(patch, full, r, w=LINK_WEIGHT, max_pct=MAX_DELTA_PCT):
+def patch_verdict(patch, full, r, w=LINK_WEIGHT, min_saved=MIN_SAVED):
     """(worth, reason) for downloading a patch and rebuilding, against one full download."""
     benefit = w * (full - patch) / r["bw_Bps"]
     overhead = full / r["rebuild_Bps"]
-    pct = 100.0 * patch / full if full else 100.0
     detail = (f"saves {mb(full - patch)}, ~{benefit:.0f} s of shared-link time (x{w:g}), "
               f"for ~{overhead:.0f} s of rebuilding")
-    if pct > max_pct:
-        return False, f"the patch is {pct:.0f}% of the full APK (limit {max_pct}%); {detail}"
+    if full - patch < min_saved:
+        return False, f"it would save less than {mb(min_saved)}; {detail}"
     return benefit > overhead, detail
 
 
@@ -1169,12 +1166,12 @@ def patch_series(api, repo, app):
     newest target first. A 404 is retried with a token, in case the patch repo is private."""
     token = None
     try:
-        rels = http_json(f"{api}/repos/{repo}/releases?per_page=30")
+        rels = http_json(f"{api}/repos/{repo}/releases?per_page=100")
     except Fail as e:
         if " 404 " not in f" {e} ":
             raise
         token = github_token()
-        rels = http_json(f"{api}/repos/{repo}/releases?per_page=30", token)
+        rels = http_json(f"{api}/repos/{repo}/releases?per_page=100", token)
     out = []
     for r in rels:
         m = re.fullmatch(rf"{re.escape(app)}-(\d+)-to-(\d+)", r.get("tag_name", ""))

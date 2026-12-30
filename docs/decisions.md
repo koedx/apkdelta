@@ -218,3 +218,11 @@ Why: The user found auto-rotate switched on after updates (2026-12-28). On Andro
 Not done: writing the setting back afterwards. It would hide the cause and change a setting that is not apd's.
 SoftFog Core: nothing to do; this is not about downloading or rebuilding.
 Supersedes: `monkey` in the entry on reopening after install.
+
+## 2026-12-30T08:33Z — Staged patches from every recent build; the anchor is a hint (apd 0.13.0)
+What: CI stages direct patches to the newest Firefox Nightly from every known target of the last 14 days and from the build apd last reported. apd takes the one from the installed build. Without one it offers to ask CI, by reporting the installed build and starting the workflow. A report that fails after an install is a warning. CI finds a build by its versionCode, so no archive URL is needed.
+Why: The user asked (2026-12-30) what happens when an update is installed but not recorded: CI then kept patching from a build that was gone, and only a hand-typed URL repaired it. apd can always read what is installed, so no request and acknowledgement log is needed; only CI has to cover the likely builds.
+Not done: chains or a tree of patches. Four daily patches cost 86.2 MB, the direct one 24.4 MB (status.md, "Patch size against age of the base"). Waiting in `apd upgrade` for the patch it asked for.
+Also: a delta or patch must save at least 1 MB, for every app, instead of fetching at most 90%: what counts on a slow link is bytes, not a share (the user, 2026-12-30). Approved with "lgtm", 2026-12-30.
+SoftFog Core: its updater keeps its own 90% limit for now; for apps of 5 to 10 MB the two rules rarely differ. Staged patches don't concern it.
+Supersedes: one patch from the anchor (2026-12-08T06:20Z, 2026-12-23T11:32Z); the 90% limit of the worth-it gate.

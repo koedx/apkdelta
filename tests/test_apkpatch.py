@@ -147,6 +147,43 @@ class EncryptedTest(unittest.TestCase):
         self.assertIn("age-keygen", self.log)
 
 
+class WindowTest(unittest.TestCase):
+    """Which builds CI patches from, and which releases it deletes."""
+    f = fenix_nightly
+
+    def test_build_time(self):          # versionCode and archive directory of real builds
+        for vc, stamp in ((2016200560, "2026-12-06-21"), (2016203728, "2026-12-23-09"), (2016204784, "2026-12-28-21"),
+                          (2016204880, "2026-12-29-09")):
+            self.assertEqual(self.f.build_time(vc).strftime("%Y-%m-%d-%H"), stamp)
+
+    def test_find_builds_across_months(self):
+        name = "{}-fenix-164.0a1-android-armeabi-v7a/"
+        pages = {"2026/12": [name.format("2026-12-31-21-40-00"), "2026-12-31-23-10-00-fenix-164.0a1-android-arm64-v8a/"],
+                 "2027/01": [name.format("2027-01-01-00-10-00"), name.format("2027-01-01-09-30-00")]}
+        page = lambda url: "\n".join(next(v for k, v in pages.items() if k in url))
+        vc = self.f.REF_CODE + 8 * (25 * 24 + 2)        # 2026-12-31T23Z
+        with mock.patch.object(self.f, "get", page):
+            found = self.f.find_builds(vc)
+        self.assertEqual([u.split("/")[-2][:19] for u in found], ["2027-01-01-00-10-00", "2026-12-31-21-40-00"])
+
+    def test_sources(self):
+        day, t = 24 * 8, 1_000_000
+        staged = {"a": (t - 3 * day, t - day), "b": (t - 20 * day, t - day), "c": (t - 2 * day, t - day)}
+        near = [t - day, t - 2 * day, t - 3 * day]
+        self.assertEqual(self.f.sources(staged, None, t, 14), near)
+        self.assertEqual(self.f.sources(staged, t - 90 * day, t, 14), [t - 90 * day, *near])     # any age
+        self.assertEqual(self.f.sources(staged, t - 2 * day, t, 14), [t - 2 * day, t - day, t - 3 * day])
+        self.assertEqual(self.f.sources(staged, t, t, 14), near)            # the newest build is installed
+        self.assertEqual(self.f.sources({}, None, t, 14), [])
+
+    def test_outdated(self):
+        staged = {"x-1-to-5": (1, 5), "x-3-to-5": (3, 5), "x-5-to-9": (5, 9)}
+        self.assertEqual(self.f.outdated(staged, 9, []), ["x-1-to-5", "x-3-to-5"])
+        self.assertEqual(self.f.outdated(staged, 9, [3]), ["x-1-to-5"])
+        self.assertEqual(self.f.outdated(staged, 9, [5]), ["x-3-to-5"])     # one tag is enough
+        self.assertEqual(self.f.outdated(staged, 9, [7]), ["x-1-to-5", "x-3-to-5"])
+
+
 class PublishTest(unittest.TestCase):
     def test_no_recipient_refuses(self):
         with tempfile.NamedTemporaryFile() as f, self.assertRaises(SystemExit):

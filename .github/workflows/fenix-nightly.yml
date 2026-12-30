@@ -1,7 +1,7 @@
-# Stage one encrypted patch from the anchored Firefox Nightly build to the newest one, as a release of this
-# repo. Daily at 06:17 UTC, on demand, and whenever apd moves the anchor (it runs this file by name).
-# Skipped until the repo variables FENIX_NIGHTLY_ANCHOR (set by `apd anchor`) and PATCH_AGE_RECIPIENT (the
-# age public key patches are encrypted to) are set. See docs/design.md "Patches (apkpatch)".
+# Stage encrypted patches from recent Firefox Nightly builds to the newest one, as releases of this repo.
+# Daily at 06:17 UTC, on demand, and when apd asks for a patch from the installed build (it sets the repo
+# variable FENIX_NIGHTLY_ANCHOR and runs this file by name). Skipped until the repo variable
+# PATCH_AGE_RECIPIENT, the age public key patches are encrypted to, is set. See docs/design.md "Patches (apkpatch)".
 name: fenix-nightly
 
 on:
@@ -18,9 +18,9 @@ permissions:
 
 jobs:
   patch:
-    if: vars.FENIX_NIGHTLY_ANCHOR != '' && vars.PATCH_AGE_RECIPIENT != ''
+    if: vars.PATCH_AGE_RECIPIENT != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: write   # publishes and prunes the patch releases
     steps:

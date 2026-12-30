@@ -84,7 +84,7 @@ complete -c apd -n __fish_use_subcommand -a list -d 'Configured apps: kind, sour
 complete -c apd -n __fish_use_subcommand -a check -d 'Installed vs target, full vs delta size; exit 100 if updates'
 complete -c apd -n __fish_use_subcommand -a upgrade -d 'Upgrade apps with an update (menu, or [y/N] for named apps)'
 complete -c apd -n __fish_use_subcommand -a install -d 'A release, a first install, or a local patch file'
-complete -c apd -n __fish_use_subcommand -a anchor -d 'Patches app: anchor CI to the installed build'
+complete -c apd -n __fish_use_subcommand -a anchor -d 'Patches app: report the installed build to CI'
 complete -c apd -n __fish_use_subcommand -l version -d 'Show the version'
 complete -c apd -s h -l help -d 'Show help'
 
@@ -106,5 +106,5 @@ complete -c apd -n '__apd_verb_is upgrade install' -l dry-run -d 'Show the plan 
 complete -c apd -n '__apd_verb_is upgrade install' -l no-install -d 'Download (and rebuild) and verify only'
 complete -c apd -n '__apd_verb_is upgrade install' -l open -d 'Open the app after installing'
 complete -c apd -n '__apd_verb_is upgrade install' -l no-open -d "Don't open the app after installing"
-complete -c apd -n '__apd_verb_is install' -l no-anchor -d 'Patch file: do not move the anchor'
+complete -c apd -n '__apd_verb_is install' -l no-anchor -d 'Patch file: do not report the install to CI'
 complete -c apd -n '__apd_verb_is install' -l seed-apk -r -F -d 'Patch file: seed from local APK(s), not adb'

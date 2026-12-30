@@ -6,7 +6,7 @@ Verbs (aliases):
   check   (c)       [app ...]           installed vs target, full vs delta size; no prompts; exit 100 if any
   upgrade (u, up)   [app ...]           upgrade apps that have an update: a numbered menu (no names) or [y/N]
   install (i)       <app> [tag] | FILE  a given release, a first install, the latest, or a local .apkpatch(.age)
-  anchor  (a)       <app> <url>         patches app: make the installed build the anchor CI patches from
+  anchor  (a)       <app> [url]         patches app: report the installed build to CI, which patches from it
 
 Each app (apps/<app>.toml) is updated one way: range deltas against GitHub release assets (apkdelta.py),
 or binary patches staged by CI (apkpatch.py). Logs go to stderr. stdout: the path of each verified APK
@@ -316,7 +316,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
     log(f"  patches from {repo}  package {pkg}")
     if mode == "install":
         raise Fail(f"{name} is updated only by staged patches (apd upgrade {name}); for a first install, "
-                   f"adb install the archive APK, then apd anchor {name} URL", 2)
+                   f"adb install the archive APK, then apd anchor {name}", 2)
     if not adb:
         log("  status    : unknown (no adb device to read the installed versionCode)")
         row["note"] = "no adb device"
@@ -324,7 +324,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
     inst = ad.installed_info(adb, pkg)
     if not inst:
         log(f"  installed : no ({pkg} is not installed)")
-        log(f"  status    : {STATUS_TEXT['absent']}; adb install the archive APK, then apd anchor {name} URL")
+        log(f"  status    : {STATUS_TEXT['absent']}; adb install the archive APK, then apd anchor {name}")
         row["status"], row["installed"] = "absent", "-"
         return row, None
     show_installed(inst)
@@ -338,16 +338,24 @@ def patch_app(a, name, cfg, adb, rates, mode):
         row["latest"] = str(series[0]["dst"])
     staged = next((r for r in series if r["src"] == vc), None)
     if not staged:
-        if any(r["dst"] == vc for r in series):
+        if series and series[0]["dst"] == vc:
             row["status"] = "current"
-            log(f"  status    : {STATUS_TEXT['current']} (the staged patch's target is installed)")
-        elif series:
-            row["note"] = f"staged patch starts at {series[0]['src']}"
-            log(f"  status    : unknown: the staged patch starts at versionCode {series[0]['src']}, not the "
-                f"installed {vc}; after a manual update, anchor it with apd anchor {name} URL")
-        else:
-            log("  status    : unknown: nothing staged (up to date, or the workflow has not run)")
-        return row, None
+            log(f"  status    : {STATUS_TEXT['current']} (the staged patches' target is installed)")
+            return row, None
+        row["note"] = f"no patch from {vc}"
+        log(f"  status    : unknown: " + (f"no staged patch starts at the installed versionCode {vc}" if series
+                                          else "nothing staged (up to date, or the workflow has not run)"))
+        if mode == "check" or a.no_install:
+            log(f"  run       : apd upgrade {name}  (asks CI for a patch from the installed build)")
+            return row, None
+
+        def ask(job):
+            ap.keepalive(repo, name)
+            ap.set_anchor(adb, pkg, repo, name)
+            log(f"  asked. CI needs about 5 minutes, longer during its daily run; then: apd upgrade {name}")
+
+        what = f"ask {repo} for a patch from the installed build {vc}"
+        return row, Job(name, f"{name}: {what} (no download now)", ask, f"{what.capitalize()}?")
     row["status"], row["latest"] = "update", str(staged["dst"])
     log(f"  status    : {STATUS_TEXT['update']}: versionCode {vc} -> {staged['dst']}")
     row["transfer"] = f"patch {mb(staged['size'])}" + (f" of {mb(staged['full'])}" if staged["full"] else "")
@@ -384,7 +392,7 @@ def patch_app(a, name, cfg, adb, rates, mode):
             job.cleanup = ap.cleanup_files(p, final)
         return final
 
-    steps = "download the patch, rebuild" + ("" if a.no_install else f", install, move the anchor on {repo}")
+    steps = "download the patch, rebuild" + ("" if a.no_install else f", install, report it to {repo}")
     label = f"{name} {vc} -> {staged['dst']}: {row['transfer']} ({steps})"
     return row, Job(name, label, run, f"{steps.capitalize()} for {name}?")
 
@@ -649,7 +657,7 @@ def cmd_anchor(a, rates, ctxs):
     if cfg["kind"] != "patch":
         raise Fail(f"{a.app} is not a patches app; only those have an anchor", 2)
     adb = find_adb(a, need=True)            # the anchor is the installed build
-    if not confirm(f"Set the {a.app} anchor on {cfg['patches']} to the installed build at {a.url}?"):
+    if not confirm(f"Report the installed {a.app} build to {cfg['patches']} and start its patch workflow?"):
         log("  cancelled; nothing changed")
         return 0
     ap.set_anchor(adb, cfg["package"], cfg["patches"], a.app, a.url)
@@ -669,7 +677,7 @@ def install_patch_file(a, rates):
     adb = None if (a.no_install and a.seed_apk) else find_adb(a, need=True)
     pl = ap.prepare(p, adb, a.seed_apk, a.dir, a.no_install)
     if pl is None:
-        log("  nothing to do" + (f" (apd anchor {p.app} URL asserts it as the anchor)" if repo else ""))
+        log("  nothing to do" + (f" (apd anchor {p.app} reports it to CI)" if repo else ""))
         return 0
     if a.dry_run:
         log("\n  --dry-run: stopping before the rebuild")
@@ -678,7 +686,7 @@ def install_patch_file(a, rates):
     if not a.no_install:
         steps.append("install it")
         if repo:
-            steps.append(f"assert the install and move the {p.app} anchor on {repo}")
+            steps.append(f"assert the install and report it to {repo}")
     if not confirm(", ".join(steps).capitalize() + "?"):
         log("  declined; nothing changed")
         return 0
@@ -743,12 +751,12 @@ def top_parser():
     p = verb("install", [common, how, act], "a release (default: the latest), or a local patch file")
     p.add_argument("app", help="app name, or a .apkpatch / .apkpatch.age file (a path with / or that suffix)")
     p.add_argument("tag", nargs="?", help="release tag (default: latest, which needs the network)")
-    p.add_argument("--no-anchor", action="store_true", help="patch file: do not move the anchor after the install")
+    p.add_argument("--no-anchor", action="store_true", help="patch file: do not report the install to CI")
     p.add_argument("--seed-apk", action="append", default=[],
                    help="patch file: read the seed from local split APK(s), not adb")
-    p = verb("anchor", [common], "patches app: make the installed build the anchor CI patches from")
+    p = verb("anchor", [common], "patches app: report the installed build to CI, which patches from it")
     p.add_argument("app")
-    p.add_argument("url", help="archive URL of the installed build")
+    p.add_argument("url", nargs="?", help="its archive URL (default: CI finds it by versionCode)")
     return top
 
 

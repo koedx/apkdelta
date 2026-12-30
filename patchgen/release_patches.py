@@ -5,7 +5,7 @@ Needs gh (GH_TOKEN), bsdiff (apt). Run by .github/workflows/release-patches.yml.
 Each patch is applied with apd's own applier and compared with the release digest before it is uploaded.
 Skipped, with the reason: a release without a digest, the same APK, one signed with another certificate
 (Android refuses that update), a patch that already exists (unless the APK was uploaded again after it, as a
-re-run of a build does: then it is made anew), and one above 90% of the full APK. A tag
+re-run of a build does: then it is made anew), and one that saves less than 1 MB. A tag
 given with --from that cannot be patched is an error; an automatically chosen one is only reported.
 """
 import argparse, os, subprocess, sys, time
@@ -115,7 +115,7 @@ def main(argv=None):
             out = os.path.join(a.work, name)
             took = make(old, new, src, target, out, a.work)
             size = os.path.getsize(out)
-            if size * 100 > target["size"] * ad.MAX_DELTA_PCT:
+            if target["size"] - size < ad.MIN_SAVED:
                 why = f"the patch ({ad.mb(size)}) saves too little"
         if why:
             say(f"{src['tag']}: skipped, {why}")

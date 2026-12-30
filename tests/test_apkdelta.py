@@ -872,20 +872,25 @@ class CostModel(unittest.TestCase):
         todo.append(("fetch", pos, pos + 2 * MB, None))
         worth, why = ad.verdict(todo, FAST)
         self.assertFalse(worth, why)
-        self.assertTrue(ad.verdict(todo, R, max_pct=95)[0])   # on the slow link the 3.6 MB are worth it
+        self.assertTrue(ad.verdict(todo, R)[0])               # on the slow link the 3.6 MB are worth it
 
-    def test_verdict_share_limit(self):
+    def test_minimum_saving_is_absolute(self):
         todo = [("fetch", 0, 95 * MB, None), ("copy", 95 * MB, 100 * MB, 0)]
+        self.assertTrue(ad.verdict(todo, R)[0])               # 5 MB count, although they are only 5%
+        todo = [("fetch", 0, MB, None), ("copy", MB, MB + 900 * KB, 0)]
         worth, why = ad.verdict(todo, R)
-        self.assertFalse(worth)
-        self.assertIn("limit 90%", why)
+        self.assertFalse(worth)                               # 47%, but under 1 MB
+        self.assertIn("save less than 1.0 MB", why)
+        self.assertFalse(ad.release_patch_verdict(4 * MB, 5 * MB, 4900 * KB, dict(R, patch_Bps=7e6))[0])
+        self.assertTrue(ad.release_patch_verdict(3 * MB, 5 * MB, 5 * MB, dict(R, patch_Bps=7e6))[0])
 
     def test_nothing_left_is_worth_it(self):
         self.assertTrue(ad.verdict([], R)[0])
 
     def test_patch_verdict(self):
         self.assertTrue(ad.patch_verdict(62 * MB, 137 * MB, R)[0])
-        self.assertFalse(ad.patch_verdict(130 * MB, 137 * MB, R)[0])
+        self.assertTrue(ad.patch_verdict(130 * MB, 137 * MB, R)[0])    # 7 MB: 70 s of link time for 27 s of rebuilding
+        self.assertFalse(ad.patch_verdict(136_500 * KB, 137 * MB, R)[0])
         self.assertFalse(ad.patch_verdict(60 * MB, 137 * MB, dict(R, bw_Bps=100e6))[0])
 
 
@@ -1087,23 +1092,74 @@ class Check(Base):
         self.assertEqual(self.out, "ex\nfx\n")
 
     def test_patch_app_staged_update(self):
-        self.patch_app(("fx-7-to-9", 3000, 100_000))
+        self.patch_app(("fx-7-to-9", 30_000, 2_000_000))
         self.assertEqual(self.check("fx"), 100, self.log)
         self.assertIn("versionCode 7 -> 9", self.log)
         self.assertIn("run       : apd upgrade fx", self.log)
         self.assertIn("verdict   : patch saves", self.log)
-        self.assertRegex(self.log, r"fx\s+update\s+1\.0 \(7\)\s+9\s+0\.1 MB\s+0\.0 MB\s+97%\s+patch")
+        self.assertRegex(self.log, r"fx\s+update\s+1\.0 \(7\)\s+9\s+2\.0 MB\s+0\.0 MB\s+98%\s+patch")
 
     def test_patch_app_target_installed_is_current(self):
         self.patch_app(("fx-5-to-7", 3000, 100_000))
         self.assertEqual(self.check("fx"), 0, self.log)
         self.assertIn("status    : up to date", self.log)
 
-    def test_patch_app_anchored_elsewhere(self):
+    def test_patch_app_picks_the_patch_from_the_installed_build(self):
+        self.patch_app(*((f"fx-{n}-to-9", 30_000 + n, 2_000_000) for n in (3, 5, 7, 8)), ("fx-5-to-7", 30_000, 2_000_000))
+        self.assertEqual(self.check("fx"), 100, self.log)
+        self.assertIn("(fx-7-to-9.apkpatch.age)", self.log)
+
+    def test_patch_app_without_a_patch_from_the_installed_build(self):
+        for staged in ("fx-3-to-5", "fx-5-to-9"):
+            with self.subTest(staged=staged):
+                self.hub.releases = [r for r in self.hub.releases if not r["tag_name"].startswith("fx-")]
+                self.patch_app((staged, 3000, 100_000))
+                self.assertEqual(self.check("fx"), 0, self.log)
+                self.assertIn("asks CI for a patch from the installed build", self.log)
+                self.assertRegex(self.log, r"fx\s+unknown\s+1\.0 \(7\)\s+\d\s+no patch from 7")
+
+    def gh(self, *fail):
+        """Stand-in for gh: records calls; a call whose words include one of `fail` answers with an error."""
+        calls = []
+        def run(*args):
+            calls.append(args)
+            return (1, "no network") if set(fail) & set(args) else (0, "")
+        return calls, mock.patch.object(apd.ap, "gh", run)
+
+    def test_upgrade_asks_for_a_patch(self):
         self.patch_app(("fx-3-to-5", 3000, 100_000))
-        self.assertEqual(self.check("fx"), 0, self.log)
-        self.assertIn("apd anchor fx URL", self.log)
-        self.assertRegex(self.log, r"fx\s+unknown\s+1\.0 \(7\)\s+5\s+staged patch starts at 3")
+        calls, gh = self.gh()
+        with gh:
+            self.ok(verb="upgrade", apps=("fx",), answers="n\n")
+            self.assertEqual(calls, [])
+            self.ok(verb="upgrade", apps=("fx",), answers="y\n")
+        self.assertEqual([c[:2] for c in calls], [("workflow", "enable"), ("variable", "set"), ("workflow", "run")])
+        self.assertEqual(json.loads(calls[1][-1]), {"versionCode": 7, "size": len(self.v1),
+                                                    "sha256": hashlib.sha256(self.v1).hexdigest()})
+        self.assertIn("then: apd upgrade fx", self.log)
+        self.assertEqual(self.installs(), [])
+
+    def test_a_request_that_fails_is_an_error(self):
+        self.patch_app(("fx-3-to-5", 3000, 100_000))
+        _, gh = self.gh("variable")
+        with gh:
+            self.assertEqual(self.go(verb="upgrade", apps=("fx",), answers="y\n"), 3, self.log)
+
+    def test_report_after_an_install_is_only_a_hint(self):
+        sha = hashlib.sha256(self.v1).hexdigest()
+        with mock.patch.dict(os.environ, self.env), contextlib.redirect_stderr(io.StringIO()) as err:
+            adb = ad.Adb()
+            calls, gh = self.gh("variable")
+            with gh:
+                apd.ap.set_anchor(adb, PKG, "o/p", "fx", "https://x/y", sha, 7)
+                with self.assertRaises(ad.Fail):                     # another build than the patch made
+                    apd.ap.set_anchor(adb, PKG, "o/p", "fx", "https://x/y", "0" * 64, 7)
+            self.assertEqual(len(calls), 1)
+            calls, gh = self.gh()
+            with gh:
+                apd.ap.set_anchor(adb, PKG, "o/p", "fx", "https://x/y", sha, 7)
+            self.assertEqual([c[0] for c in calls], ["variable"])    # no extra CI run
+        self.assertIn("installed, but not reported to CI", err.getvalue())
 
     def test_patch_app_has_no_install_verb(self):
         self.patch_app()

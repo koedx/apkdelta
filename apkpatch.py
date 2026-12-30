@@ -341,21 +341,34 @@ def installed_state(adb, pkg):
     return vc, paths, h.hexdigest(), src.size
 
 
-def set_anchor(adb, pkg, repo, app, url, want_sha=None, want_vc=None):
-    """Assert the installed build, then store it as the anchor and run the workflow."""
-    banner("Assert install and move anchor")
+def set_anchor(adb, pkg, repo, app, url=None, want_sha=None, want_vc=None):
+    """Assert the installed build and report it to CI: the repo variable <APP>_ANCHOR. CI patches from its own
+    recent builds anyway and from the reported one whatever its age, so the report is a hint. After an
+    upgrade (want_*) a report that fails is only a warning. By hand or as a request for a patch it is an
+    error, and the workflow is started. Without url CI finds the build in the archive by its versionCode."""
+    after = bool(want_sha or want_vc)
+    banner("Assert install and report it to CI" if after else "Report the installed build to CI")
     vc, paths, sha, size = installed_state(adb, pkg)
     log(f"  installed versionCode {vc}, {len(paths)} APK file(s), base.apk sha256 {sha}")
     if len(paths) != 1:
         raise Fail("the installed app still has split APKs; it is not a single archive APK", 4)
     if (want_sha and sha != want_sha) or (want_vc and vc != want_vc):
-        raise Fail("the installed APK is not the build this patch produced; anchor left unchanged", 4)
+        raise Fail("the installed APK is not the build this patch produced; not reported to CI", 4)
     var = app.upper().replace("-", "_") + "_ANCHOR"
-    body = json.dumps({"versionCode": vc, "sha256": sha, "size": size, "url": url}, separators=(",", ":"))
-    rc, out = gh("variable", "set", var, "--repo", repo, "--body", body)
-    if rc != 0:
-        raise Fail(f"could not set {var} on {repo}: {out[:300]}", 3)
+    build = {"versionCode": vc, "sha256": sha, "size": size, **({"url": url} if url else {})}
+    body = json.dumps(build, separators=(",", ":"))
+    try:
+        rc, out = gh("variable", "set", var, "--repo", repo, "--body", body)
+        if rc != 0:
+            raise Fail(f"could not set {var} on {repo}: {out[:300]}", 3)
+    except Fail as e:
+        if not after:
+            raise
+        warn(f"installed, but not reported to CI: {e}. The next upgrade doesn't depend on it")
+        return
     log(f"  {var} = {body}")
+    if after:
+        return              # CI's next daily run patches from this build in any case
     rc, out = gh("workflow", "run", f"{app}.yml", "--repo", repo)
     log(f"  workflow {app}.yml: " + ("started" if rc == 0 else f"not started ({out[:200]})"))
 

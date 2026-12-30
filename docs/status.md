@@ -1,4 +1,4 @@
-# Status — 2026-12-28T22:48Z
+# Status — 2026-12-30T08:33Z
 
 ## UNVERIFIED claims
 - apd 0.12.2 on the tablet (test 10; local tests only): the Developer options screen closing itself once Termux is back in front.
@@ -16,6 +16,7 @@
 - The patch engine on the tablet: Termux Python's zlib passing the self-test (tablet reported `zlib 1.4`, expected stock), the adb seed read, zstd memory use (~240 MB measured in the workspace), install and the anchor assert/`gh variable set`.
 - The CI path on GitHub: system Python's zlib on ubuntu-latest being stock, run time (160 s at -19 in the workspace; -22 slower), `gh release` publish and prune with `GITHUB_TOKEN`, and `vars` passing the anchor through the reusable workflow.
 - `gh workflow enable` resetting the 60-day inactivity timer.
+- apd 0.13.0 on the tablet (test 12), and the new fenix-nightly.yml on GitHub: run time and memory with 4 patches at once.
 - Reopening after install without `monkey` (apd 0.12.3, local tests and Android 10 source only): `query-activities` and `am start` over loopback adb open the app again and leave auto-rotate as it was (test 11).
 - Where the long install wait goes (signature verification and dex optimization after the last byte) is inferred, not measured.
 - On the tablet: the verification-failure fallback; later runs defaulting to full after a recorded delta failure; `--delta` retrying and clearing the record.
@@ -86,6 +87,10 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 ## Verified in the workspace (Linux, not the tablet), 2026-12-28 UTC
 - apd 0.12.3: 169 local tests pass (15 skipped), 2 of them new, on reopening.
 
+## Verified in the workspace (Linux, not the tablet), 2026-12-30 UTC
+- apd 0.13.0: 177 local tests pass (10 skipped).
+- `fenix_nightly.py` against the real archive with a stand-in for gh (zstd -3 for speed): 3 builds found by versionCode and patched to 2016204984, old releases deleted, a build that doesn't exist reported and its tag kept, a rerun made only what was missing. One encrypted patch applied with `apd install FILE --seed-apk`: byte-exact.
+
 ## Verified in the workspace (Linux, not the tablet), 2026-12-24 UTC
 - apd 0.12.1 and 0.12.2: 166 local tests pass (10 skipped).
 - apd 0.12.0 adb preflight: 163 local tests pass (10 skipped: fish and two tools missing), 12 of them on the preflight (every cause, wait and continue, declined, timeout, no network use before it). Run with the real adb 34.0.4 client and stand-ins for `getprop` and `am`: adb's answer shown, countdown redrawn on one line, exit code 2.
@@ -125,6 +130,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 9. Completions (0.7.0; DONE 2026-12-21 UTC, user reports Tab works; which completions were tried is not recorded): link the file as in the README, then Tab after `apd `, `apd i `, `apd i filen ` (cached tags) and `apd up --`.
 10. Adb preflight (0.12.2): turn USB debugging off, then `apd upgrade tbdm` and answer `y`: once the switch is on, Termux comes back by itself, no Developer options screen is left among the recent apps, and the run goes on. Answering `n` stops with exit code 2; `apd check tbdm` only names the cause.
 11. Reopening (0.12.3): with auto-rotate off, `apd install tbdm --open`; TBxDM opens and `adb shell settings get system accelerometer_rotation` still prints 0.
+12. Patches without an anchor (0.13.0), after the workflow is on `main`: `apd check fenix-nightly`, then `apd upgrade fenix-nightly`. With a patch from the installed build it upgrades; without one it asks CI, and about 5 minutes later the same command upgrades.
 
 ## Next steps (ordered)
 1. DONE: tablet clone switched to main (2026-12-01T10:25Z); test directories removed.
@@ -142,7 +148,7 @@ Firefox Nightly 164.0a1 armeabi-v7a, builds 2026-12-06T21:27:59Z → 2026-12-07T
 7. Optional, after 6 runs on the tablet: Zucchini (NOBITS fix, DEX re-enabled) for .so and .dex entries, with an armv7 applier built on the tablet or in CI. — Opus
 
 ## Proposed 2026-12-24, waiting for the user
-apd 0.13.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
+apd 0.14.0, network failures by kind (the user's stated preference, dotfiles inbox fragment of the same day):
 - Today every network error is treated alike: `Remote.stream` retries 4 times (waits 2, 4, 6, 8 s), also for a permanent HTTP error such as 404 and while the tablet is offline; the release metadata request (`http_json`) is not retried at all. Resume, skip-if-verified and atomic rename already work.
 - Offline (no route or address; ENETUNREACH, ENETDOWN, or a name lookup that fails without a route): no retries used up; say "offline", wait for the network up to a limit when interactive, else exit 3 with the partial kept.
 - Remote (timeout, refused, 5xx, 429): retries with doubling waits and jitter, honouring Retry-After. Permanent (401, 403 without a rate limit, 404, 410): no retry. An expired signed URL (403) still gets a new one.
@@ -158,11 +164,3 @@ Firefox Nightly armeabi-v7a, today's staged-patch format (zstd -22), before encr
 - Chain of daily patches over the same 4 days: 17.0 + 22.7 + 21.8 + 24.8 = 86.2 MB, against 24.4 MB direct.
 - Fenix versionCodes rise by 8 per hour of build time: 8 builds checked, each within an hour of its archive directory name. An installed versionCode is enough to find the archive build; its SHA-256 then proves it.
 - Each patch took 150 to 221 s with two running at once on 2 cores.
-
-## Proposed 2026-12-30T06:14Z, waiting for the user
-Staged patches without a required anchor:
-- CI makes direct patches to the newest build from each of the last 14 daily targets, and from the last reported build whatever its age. apd picks by the installed build, as it does for release patches.
-- The anchor becomes a hint. Not recording it after an install (offline, a failed `gh variable set`) no longer blocks the next update. Today it does: apd sees the mismatch, but `apd anchor` needs the archive URL typed by hand.
-- For an installed build outside the window, apd asks the workflow for a patch from that versionCode; CI finds the build in Mozilla's archive.
-- The 90% limit gives way to a minimum saving in MB (suggested: 1 MB) beside the time estimate.
-- Not proposed: chains or trees of patches (table above), or a request and acknowledgement log.
